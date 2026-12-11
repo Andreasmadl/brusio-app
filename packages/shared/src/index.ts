@@ -112,6 +112,14 @@ export interface Channel {
   id: string;
   name: string;
   position: number;
+  /** immagine del canale: nome del file sotto /avatars/ (null = icona dell'altoparlante) */
+  icon: string | null;
+}
+
+/** Il gruppo: nome e immagine mostrati in alto (null = «Brusio» e il suo logo) */
+export interface GroupInfo {
+  name: string | null;
+  icon: string | null;
 }
 
 /** Una persona presente in un canale, come la vede il server (webhook LiveKit). */
@@ -162,7 +170,9 @@ export type ServerEvent =
   | { type: 'sounds' }
   | { type: 'users' }
   /** gruppi o permessi cambiati: ricaricare /api/me (e gli utenti) */
-  | { type: 'perms' };
+  | { type: 'perms' }
+  /** nome o immagine del gruppo cambiati */
+  | { type: 'group'; group: GroupInfo };
 
 /** Attributi LiveKit che ogni partecipante imposta su di sé */
 export const ATTR_DEAFENED = 'brusio.deaf';

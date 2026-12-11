@@ -15,12 +15,13 @@ export function Sidebar() {
   // sul telefono, quando sono in un canale, l'elenco dei canali si chiude in un pulsante
   const [navOpen, setNavOpen] = useState(false);
   const current = channels.find((c) => c.id === channelId);
+  const group = useApp((s) => s.group);
 
   return (
     <aside className={`sidebar ${channelId && !navOpen ? 'nav-collapsed' : ''}`}>
       <header className="brand">
-        <img src="/logo.svg" alt="" width={28} height={28} />
-        <span>Brusio</span>
+        <img className={group.icon ? 'group-icon' : ''} src={group.icon ? `/avatars/${group.icon}` : '/logo.svg'} alt="" width={28} height={28} />
+        <span>{group.name ?? 'Brusio'}</span>
         {current && (
           <button className="nav-toggle only-mobile" onClick={() => setNavOpen((o) => !o)}>
             {navOpen ? 'Chiudi' : 'Canali'} {navOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
@@ -39,7 +40,7 @@ export function Sidebar() {
           return (
             <div key={ch.id} className={`channel ${here ? 'active' : ''}`}>
               <button className="channel-name" onClick={() => !here && (setNavOpen(false), void join(ch.id))} title={here ? 'Ci sei dentro' : 'Entra'}>
-                <Volume2 size={16} />
+                {ch.icon ? <img className="ch-icon" src={`/avatars/${ch.icon}`} alt="" width={20} height={20} /> : <Volume2 size={16} />}
                 <span>{ch.name}</span>
                 {members.length > 0 && <span className="count">{members.length}</span>}
               </button>

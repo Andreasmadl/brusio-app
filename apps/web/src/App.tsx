@@ -24,8 +24,10 @@ export function App() {
   }, [set]);
 
   // flusso in tempo reale: canali e presenze
+  const meId = me?.id;
   useEffect(() => {
-    if (!me) return;
+    if (!meId) return;
+    void api.group().then((group) => set({ group })).catch(() => {});
     const es = new EventSource('/api/events');
     const reload = () => {
       void refreshSounds().catch(() => {});
@@ -39,6 +41,7 @@ export function App() {
       else if (ev.type === 'presence') set({ presence: ev.presence });
       else if (ev.type === 'sounds') void refreshSounds().catch(() => {});
       else if (ev.type === 'users') void refreshUsers().catch(() => {});
+      else if (ev.type === 'group') set({ group: ev.group });
       else if (ev.type === 'perms') {
         // gruppo o permessi cambiati: rileggo chi sono (permessi) e gli altri (gruppi)
         void api.me().then((me) => set({ me })).catch(() => {});
@@ -50,7 +53,13 @@ export function App() {
       api.me().catch((e) => e instanceof ApiError && e.status === 401 && set({ me: null }));
     };
     return () => es.close();
-  }, [me, set]);
+  }, [meId, set]);
+
+  // titolo della scheda: il nome del gruppo, se c'è
+  const groupName = useApp((s) => s.group.name);
+  useEffect(() => {
+    document.title = groupName ? `${groupName} · Brusio` : 'Brusio';
+  }, [groupName]);
 
   if (me === undefined) return <div className="splash"><img src="/logo.svg" alt="" width={56} /></div>;
   const invite = /^\/invito\/([A-Za-z0-9_-]{10,64})\/?$/.exec(location.pathname)?.[1];

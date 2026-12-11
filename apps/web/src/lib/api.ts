@@ -1,4 +1,4 @@
-import type { AdminInvite, AdminUser, Channel, CreatedInvite, InviteInfo, Me, PasskeyInfo, PublicUser, Sound, TokenResponse, Role, Perms, PermKey } from '@brusio/shared';
+import type { AdminInvite, AdminUser, Channel, CreatedInvite, InviteInfo, Me, PasskeyInfo, PublicUser, Sound, TokenResponse, Role, Perms, PermKey, GroupInfo } from '@brusio/shared';
 
 export class ApiError extends Error {
   constructor(
@@ -30,6 +30,16 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 }
 
 type Json = Record<string, unknown>;
+
+/** carica un'immagine (già ritagliata nel browser) con PUT */
+async function uploadImage<T>(url: string, image: Blob): Promise<T> {
+  const res = await fetch(url, { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': image.type || 'image/png' }, body: image });
+  if (!res.ok) {
+    const j = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+    throw new ApiError(res.status, j.error ?? `http_${res.status}`, j.message ?? (res.status === 413 ? 'Immagine troppo grande (max 8 MB)' : undefined));
+  }
+  return (await res.json()) as T;
+}
 
 export const api = {
   // passkey e inviti (fase 4)
@@ -83,6 +93,12 @@ export const api = {
   loginWithCode: (code: string) => call<Me>('POST', '/api/auth/code', { code }),
   logout: () => call<{ ok: true }>('POST', '/api/auth/logout'),
   channels: () => call<Channel[]>('GET', '/api/channels'),
+  group: () => call<GroupInfo>('GET', '/api/group'),
+  adminSetGroupName: (name: string) => call<GroupInfo>('PUT', '/api/admin/group', { name }),
+  adminGroupIcon: (img: Blob) => uploadImage<GroupInfo>('/api/admin/group/icon', img),
+  adminClearGroupIcon: () => call<GroupInfo>('DELETE', '/api/admin/group/icon'),
+  adminChannelIcon: (id: string, img: Blob) => uploadImage<Channel[]>(`/api/admin/channels/${id}/icon`, img),
+  adminClearChannelIcon: (id: string) => call<Channel[]>('DELETE', `/api/admin/channels/${id}/icon`),
   diag: (msg: string) => call<{ ok: boolean }>('POST', '/api/diag', { msg }).catch(() => undefined),
   token: (channelId: string, deviceId: string, takeover = false) =>
     call<TokenResponse>('POST', `/api/channels/${encodeURIComponent(channelId)}/token`, { deviceId, takeover }),

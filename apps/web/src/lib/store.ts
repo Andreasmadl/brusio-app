@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { Channel, Me, PresenceMap, PublicUser, Sound } from '@brusio/shared';
+import type { Channel, Me, PresenceMap, PublicUser, Sound, GroupInfo } from '@brusio/shared';
 import { defaultMicSettings, type MicSettings } from '../audio/engine';
 
 // ── impostazioni personali (solo su questo dispositivo) ─────────────────────
@@ -115,6 +115,8 @@ interface AppState {
   watching: string | null;
   /** sto condividendo il mio schermo */
   sharing: boolean;
+  /** nome e immagine del gruppo */
+  group: GroupInfo;
   set: (p: Partial<AppState>) => void;
 }
 
@@ -125,6 +127,7 @@ export const useApp = create<AppState>()((set) => ({
   channelId: null,
   conn: 'idle',
   participants: [],
+  group: { name: null, icon: null },
   muted: false,
   deafened: false,
   canSpeak: true,

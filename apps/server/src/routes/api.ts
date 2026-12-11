@@ -3,7 +3,7 @@ import type { ServerEvent, TokenResponse } from '@brusio/shared';
 import { config } from '../config.js';
 import { getDb } from '../db/index.js';
 import { consumeLoginCode, createSession, destroySession, requireUser, sessionUser, toMe } from '../auth.js';
-import { kickUser, listChannels, makeToken, presence, userSessions, webhookReceiver } from '../livekit/index.js';
+import { kickUser, listChannels, makeToken, presence, userSessions, webhookReceiver, groupInfo } from '../livekit/index.js';
 import { bus } from '../bus.js';
 import { permsOf } from '../perms.js';
 
@@ -49,6 +49,7 @@ export async function apiRoutes(app: FastifyInstance) {
 
   // ── canali ───────────────────────────────────────────────────────────────
   app.get('/api/channels', { preHandler: requireUser }, async () => listChannels());
+  app.get('/api/group', { preHandler: requireUser }, async () => groupInfo());
 
   // Un utente = un dispositivo in voce. Se è già collegato da un ALTRO dispositivo: 409, e il client chiede
   // «usa questo dispositivo?»; con takeover=true il server lo toglie dall'altro. Stesso dispositivo: passa e basta.

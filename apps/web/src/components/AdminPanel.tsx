@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import { ArrowDown, ArrowUp, Copy, Pencil, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, Camera, Copy, Pencil, Trash2 } from 'lucide-react';
+import { squareImage } from '../lib/image';
 import {
   canModerate,
   DEFAULT_PERMS,
@@ -38,11 +39,68 @@ export function AdminPanel() {
   return (
     <div className="settings">
       {err && <p className="error">{err}</p>}
+      {me.role === 'admin' && <Group onError={setErr} />}
       {p.invites && <Invites onError={setErr} />}
       {(p.users || me.role === 'admin') && <Users onError={setErr} />}
       {p.channels && <Channels onError={setErr} />}
       {me.role === 'admin' && <Permissions onError={setErr} />}
     </div>
+  );
+}
+
+/** sceglie un'immagine, la ritaglia quadrata nel browser e la passa a «send» */
+function ImageButton({ title, onPick, onError }: { title: string; onPick: (img: Blob) => Promise<unknown>; onError: (s: string | null) => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  async function pick(f: File | undefined) {
+    if (!f) return;
+    setBusy(true);
+    onError(null);
+    try {
+      await onPick(await squareImage(f));
+    } catch (e) {
+      onError(errText(e));
+    } finally {
+      setBusy(false);
+      if (ref.current) ref.current.value = '';
+    }
+  }
+  return (
+    <>
+      <input ref={ref} type="file" accept="image/*" hidden onChange={(e) => void pick(e.target.files?.[0])} />
+      <button className="icon" title={title} disabled={busy} onClick={() => ref.current?.click()}>
+        <Camera size={16} />
+      </button>
+    </>
+  );
+}
+
+function Group({ onError }: { onError: (s: string | null) => void }) {
+  const group = useApp((s) => s.group);
+  const set = useApp((s) => s.set);
+  const [name, setName] = useState(group.name ?? '');
+  const save = (p: Promise<import('@brusio/shared').GroupInfo>) =>
+    void p.then((g) => set({ group: g })).catch((e) => onError(errText(e)));
+  return (
+    <>
+      <h3>Gruppo</h3>
+      <p className="dim small">Nome e immagine che tutti vedono in alto a sinistra e nella pagina di benvenuto.</p>
+      <div className="img-pick">
+        <img src={group.icon ? `/avatars/${group.icon}` : '/logo.svg'} alt="" />
+        <ImageButton title="Cambia immagine del gruppo" onError={onError} onPick={(img) => api.adminGroupIcon(img).then((g) => set({ group: g }))} />
+        {group.icon && (
+          <button className="link small" onClick={() => save(api.adminClearGroupIcon())}>
+            togli immagine
+          </button>
+        )}
+      </div>
+      <div className="row">
+        <input value={name} maxLength={32} onChange={(e) => setName(e.target.value)} placeholder="Nome del gruppo (vuoto = Brusio)" />
+        <button disabled={name.trim() === (group.name ?? '')} onClick={() => save(api.adminSetGroupName(name.trim()))}>
+          Salva nome
+        </button>
+      </div>
+    </>
   );
 }
 
@@ -383,7 +441,18 @@ function Channels({ onError }: { onError: (s: string | null) => void }) {
               </>
             ) : (
               <>
+                {c.icon && <img className="ch-icon" src={`/avatars/${c.icon}`} alt="" width={24} height={24} />}
                 <span className="grow">{c.name}</span>
+                <ImageButton
+                  title="Immagine del canale"
+                  onError={onError}
+                  onPick={(img) => api.adminChannelIcon(c.id, img).then((ch) => set({ channels: ch }))}
+                />
+                {c.icon && (
+                  <button className="link small" title="Togli l'immagine" onClick={() => act(api.adminClearChannelIcon(c.id))}>
+                    togli
+                  </button>
+                )}
                 <button className="icon" title="Su" disabled={i === 0} onClick={() => act(api.adminUpdateChannel(c.id, { move: 'up' }))}>
                   <ArrowUp size={16} />
                 </button>

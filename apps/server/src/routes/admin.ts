@@ -14,9 +14,13 @@ import {
 import { config } from '../config.js';
 import { getDb, now } from '../db/index.js';
 import { createLoginCode, requireUser } from '../auth.js';
-import { kickUser, listChannels, refreshVoicePerms, roomName, roomService, sendTo, silenced, userSessions } from '../livekit/index.js';
+import { groupInfo, kickUser, listChannels, refreshVoicePerms, roomName, roomService, sendTo, silenced, userSessions } from '../livekit/index.js';
 import { allPerms, permsOf, resetPerms, setPerm } from '../perms.js';
 import { newId, sha256 } from '../util.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { convertAvatar } from '../media/avatar.js';
+import { MediaError } from '../media/convert.js';
 import { bus } from '../bus.js';
 import { cleanName } from './accounts.js';
 
@@ -322,5 +326,73 @@ export async function adminRoutes(app: FastifyInstance) {
     else silenced.add(req.params.id);
     await refreshVoicePerms(req.params.id, t.g!);
     return { ok: true, silenced: silenced.has(req.params.id) };
+  });
+
+  // ── gruppo (nome e immagine) e immagini dei canali ───────────────────────
+  const announceGroup = () => bus.emit({ type: 'group', group: groupInfo() });
+  const setSetting = (k: string, v: string | null) =>
+    getDb().prepare('INSERT INTO app_settings (key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(k, v);
+
+  app.put<{ Body: { name?: string } }>('/api/admin/group', async (req, reply) => {
+    if (!need(req, 'admin')) return deny(reply);
+    const raw = String(req.body?.name ?? '').trim();
+    const name = raw ? cleanName(raw) : null;
+    if (raw && !name) return reply.code(400).send({ error: 'nome_non_valido' });
+    setSetting('group_name', name);
+    announceGroup();
+    return groupInfo();
+  });
+
+  /** salva un'immagine caricata (qualsiasi formato → WebP 256×256) e ne restituisce l'hash */
+  async function saveImage(body: unknown): Promise<string> {
+    if (!Buffer.isBuffer(body) || body.length < 50) throw new MediaError('immagine_non_valida', 'Immagine mancante.');
+    const { hash, data } = await convertAvatar(body);
+    const dest = path.join(config.avatarsDir, `${hash}.webp`);
+    if (!fs.existsSync(dest)) fs.writeFileSync(dest, data);
+    return hash;
+  }
+
+  app.register(async (scope) => {
+    scope.addContentTypeParser(/^image\//, { parseAs: 'buffer', bodyLimit: 8 * 1024 * 1024 }, (_r, body, done) => done(null, body));
+    const opts = { bodyLimit: 8 * 1024 * 1024, config: { rateLimit: { max: 20, timeWindow: '10 minutes' } } };
+
+    scope.put('/api/admin/group/icon', opts, async (req, reply) => {
+      if (!need(req, 'admin')) return deny(reply);
+      try {
+        setSetting('group_icon', await saveImage(req.body));
+      } catch (e) {
+        if (e instanceof MediaError) return reply.code(400).send({ error: e.code, message: e.message });
+        throw e;
+      }
+      announceGroup();
+      return groupInfo();
+    });
+
+    scope.put<{ Params: { id: string } }>('/api/admin/channels/:id/icon', opts, async (req, reply) => {
+      if (!need(req, 'channels')) return deny(reply);
+      if (!listChannels().some((c) => c.id === req.params.id)) return reply.code(404).send({ error: 'non_trovato' });
+      try {
+        getDb().prepare('UPDATE channels SET icon = ? WHERE id = ?').run(await saveImage(req.body), req.params.id);
+      } catch (e) {
+        if (e instanceof MediaError) return reply.code(400).send({ error: e.code, message: e.message });
+        throw e;
+      }
+      announceChannels();
+      return listChannels();
+    });
+  });
+
+  app.delete('/api/admin/group/icon', async (req, reply) => {
+    if (!need(req, 'admin')) return deny(reply);
+    setSetting('group_icon', null);
+    announceGroup();
+    return groupInfo();
+  });
+
+  app.delete<{ Params: { id: string } }>('/api/admin/channels/:id/icon', async (req, reply) => {
+    if (!need(req, 'channels')) return deny(reply);
+    getDb().prepare('UPDATE channels SET icon = NULL WHERE id = ?').run(req.params.id);
+    announceChannels();
+    return listChannels();
   });
 }

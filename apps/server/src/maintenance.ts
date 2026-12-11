@@ -49,7 +49,15 @@ function cleanSounds() {
 /** foto profilo non più usate da nessuno (vecchie di almeno un giorno) */
 function cleanAvatars() {
   const used = new Set(
-    (getDb().prepare('SELECT avatar FROM users WHERE avatar IS NOT NULL').all() as { avatar: string }[]).map((r) => `${r.avatar}.webp`),
+    (
+      getDb()
+        .prepare(
+          `SELECT avatar AS h FROM users WHERE avatar IS NOT NULL
+           UNION SELECT icon FROM channels WHERE icon IS NOT NULL
+           UNION SELECT value FROM app_settings WHERE key = 'group_icon' AND value IS NOT NULL`,
+        )
+        .all() as { h: string }[]
+    ).map((r) => `${r.h}.webp`),
   );
   if (!fs.existsSync(config.avatarsDir)) return;
   for (const f of fs.readdirSync(config.avatarsDir)) {

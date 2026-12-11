@@ -103,7 +103,18 @@ export async function kickUser(userId: string) {
 }
 
 export function listChannels(): Channel[] {
-  return getDb().prepare('SELECT id, name, position FROM channels ORDER BY position, created_at').all() as Channel[];
+  return (
+    getDb().prepare('SELECT id, name, position, icon FROM channels ORDER BY position, created_at').all() as (Omit<Channel, 'icon'> & {
+      icon: string | null;
+    })[]
+  ).map((c) => ({ ...c, icon: c.icon ? `${c.icon}.webp` : null }));
+}
+
+/** nome e immagine del gruppo */
+export function groupInfo(): import('@brusio/shared').GroupInfo {
+  const get = (k: string) => (getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get(k) as { value: string | null } | undefined)?.value ?? null;
+  const icon = get('group_icon');
+  return { name: get('group_name'), icon: icon ? `${icon}.webp` : null };
 }
 
 // ── presenze ────────────────────────────────────────────────────────────────

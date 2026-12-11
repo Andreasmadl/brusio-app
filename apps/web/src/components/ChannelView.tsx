@@ -22,8 +22,7 @@ export function ChannelView() {
   if (!channel) {
     return (
       <main className="main empty">
-        <img src="/logo.svg" alt="" width={72} height={72} />
-        <h2>Benvenuto su Brusio</h2>
+        <WelcomeLogo />
         {notice && <p className="notice">{notice}</p>}
         <p className="dim">Scegli un canale a sinistra per entrare.</p>
         {channels[0] && (
@@ -38,7 +37,7 @@ export function ChannelView() {
   return (
     <main className="main">
       <header className="main-header">
-        <Volume2 size={20} />
+        {channel.icon ? <img className="ch-icon big" src={`/avatars/${channel.icon}`} alt="" width={28} height={28} /> : <Volume2 size={20} />}
         <h2>{channel.name}</h2>
         <span className="dim small">{conn === 'connected' ? `${participants.length} presenti` : 'connessione…'}</span>
         <div className="spacer" />
@@ -251,5 +250,15 @@ function ChannelNotice({ text }: { text: string }) {
     <p className="notice" onClick={() => set({ notice: undefined })}>
       {text}
     </p>
+  );
+}
+
+function WelcomeLogo() {
+  const group = useApp((s) => s.group);
+  return (
+    <>
+      <img className={group.icon ? 'group-icon big' : ''} src={group.icon ? `/avatars/${group.icon}` : '/logo.svg'} alt="" width={group.icon ? 160 : 72} height={group.icon ? 160 : 72} />
+      <h2>{group.name ?? 'Benvenuto su Brusio'}</h2>
+    </>
   );
 }
