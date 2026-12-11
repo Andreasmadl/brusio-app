@@ -376,6 +376,12 @@ function WebAppSettings() {
           )}
         </>
       )}
+      <h3>Sul Mac</h3>
+      <p className="dim small">
+        Con <strong>Chrome</strong> o <strong>Edge</strong>: menu ⋮ → <strong>Trasmetti, salva e condividi</strong> (Edge:{' '}
+        <strong>App</strong>) → <strong>Installa Brusio</strong>. Con <strong>Safari</strong>: menu File →{' '}
+        <strong>Aggiungi al Dock</strong>. Con Chrome/Edge funziona anche la condivisione schermo.
+      </p>
       <h3>Sul telefono Android</h3>
       <p className="dim small">
         Apri Brusio con <strong>Chrome</strong> → menu <strong>⋮</strong> → <strong>Installa app</strong> (o «Aggiungi a

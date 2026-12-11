@@ -67,6 +67,8 @@ export const ATTR_DEAFENED = 'brusio.deaf';
 export const ATTR_DEVICE = 'brusio.device';
 /** Attributo: identity della persona di cui sto guardando lo schermo (vuoto = nessuno) */
 export const ATTR_WATCHING = 'brusio.watch';
+/** Attributo: il mio ping verso il server in ms (aggiornato ogni 10 s) */
+export const ATTR_PING = 'brusio.ping';
 
 /** Risposta 409 del token: sei già collegato da un altro dispositivo */
 export interface AlreadyConnected {

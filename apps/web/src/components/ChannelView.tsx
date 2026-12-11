@@ -105,6 +105,14 @@ function Card({ p }: { p: VoiceParticipant }) {
       <div className="card-icons">
         {p.deafened ? <HeadphoneOff size={16} className="bad" /> : p.muted ? <MicOff size={16} className="bad" /> : null}
         <QualityIcon q={p.quality} />
+        {p.ping !== null && (
+          <span
+            className={`ping small ${p.ping > 120 ? 'bad' : p.ping > 60 ? 'warn' : 'dim'}`}
+            title="Ping verso il server (andata e ritorno). Ritardo tra due persone ≈ metà del ping di ognuno + ~40 ms di buffer."
+          >
+            {p.ping} ms
+          </span>
+        )}
         {!p.isLocal && vol !== 1 && <span className="dim small">{Math.round(vol * 100)}%</span>}
       </div>
       {open && !p.isLocal && (

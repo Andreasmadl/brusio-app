@@ -74,6 +74,8 @@ export interface VoiceParticipant {
   streaming: boolean;
   /** chi sta guardando il suo schermo (identity) */
   watchers: string[];
+  /** ping verso il server in ms (null = non ancora misurato) */
+  ping: number | null;
 }
 
 export type ConnState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error';

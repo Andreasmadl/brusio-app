@@ -242,3 +242,4 @@ a.button:hover { filter: brightness(1.1); }
   .modal { width: 100vw; max-height: 100dvh; height: 100dvh; border-radius: 0; }
   .stage video { max-height: 40dvh; }
 }
+.ping { font-variant-numeric: tabular-nums; } .warn { color: var(--accent); }

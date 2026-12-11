@@ -12,7 +12,7 @@ import {
   RoomEvent,
   Track,
 } from 'livekit-client';
-import { ATTR_DEAFENED, ATTR_WATCHING, DATA_TOPIC, type DataMessage } from '@brusio/shared';
+import { ATTR_DEAFENED, ATTR_PING, ATTR_WATCHING, DATA_TOPIC, type DataMessage } from '@brusio/shared';
 import { micEngine } from '../audio/engine';
 import { api, ApiError } from './api';
 import { onSoundMessage, playPresenceSound } from './sounds';
@@ -24,6 +24,23 @@ const supportsSinkOnContext = typeof AudioContext !== 'undefined' && 'setSinkId'
 let room: Room | null = null;
 let localTrack: LocalAudioTrack | null = null;
 let joinSeq = 0;
+let myPing: number | null = null;
+let pingTimer: ReturnType<typeof setInterval> | null = null;
+
+/** ping verso il server: tempo di andata e ritorno della connessione WebRTC (ICE) */
+async function measurePing() {
+  const report = await localTrack?.getRTCStatsReport().catch(() => undefined);
+  let rtt: number | null = null;
+  report?.forEach((s) => {
+    if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded' && typeof s.currentRoundTripTime === 'number')
+      rtt = Math.round(s.currentRoundTripTime * 1000);
+  });
+  if (rtt === null || !room) return;
+  const changed = myPing === null || Math.abs(rtt - myPing) >= 3;
+  myPing = rtt;
+  if (changed) await room.localParticipant.setAttributes({ [ATTR_PING]: String(rtt) }).catch(() => {});
+  snapshot();
+}
 /** false finché la connessione non è completa: chi c'era già non fa partire il suono d'ingresso */
 let ready = false;
 
@@ -92,6 +109,7 @@ function snapshot() {
       quality: qualityName(p.connectionQuality),
       streaming: !!screen && !screen.isMuted,
       watchers: all.filter((o) => o !== p && o.attributes[ATTR_WATCHING] === p.identity).map((o) => o.identity),
+      ping: isLocal ? myPing : Number(p.attributes[ATTR_PING]) || null,
     });
   }
   // la persona che guardavo ha smesso di condividere o è uscita
@@ -226,6 +244,9 @@ export async function join(channelId: string, takeover = false) {
     applyAllVolumes();
     app().set({ conn: 'connected' });
     ready = true;
+    myPing = null;
+    pingTimer = setInterval(() => void measurePing(), 10_000);
+    setTimeout(() => void measurePing(), 2_000);
     const me = app().me;
     if (me) playPresenceSound(me.id, 'entry');
     snapshot();
@@ -238,6 +259,9 @@ export async function join(channelId: string, takeover = false) {
 
 async function cleanup(conn: 'idle' | 'error', err?: string) {
   ready = false;
+  if (pingTimer) clearInterval(pingTimer);
+  pingTimer = null;
+  myPing = null;
   const r = room;
   room = null;
   localTrack = null;
