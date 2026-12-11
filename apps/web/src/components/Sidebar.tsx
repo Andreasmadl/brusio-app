@@ -1,4 +1,5 @@
-import { Headphones, HeadphoneOff, Mic, MicOff, PhoneOff, Settings, Volume2 } from 'lucide-react';
+import { useState } from 'react';
+import { ChevronDown, ChevronUp, Headphones, HeadphoneOff, Mic, MicOff, PhoneOff, Settings, Volume2 } from 'lucide-react';
 import { useApp } from '../lib/store';
 import { join, leave, setDeafened, setMuted } from '../lib/voice';
 import { Avatar } from './Avatar';
@@ -11,12 +12,20 @@ export function Sidebar() {
   const presence = useApp((s) => s.presence);
   const channelId = useApp((s) => s.channelId);
   const participants = useApp((s) => s.participants);
+  // sul telefono, quando sono in un canale, l'elenco dei canali si chiude in un pulsante
+  const [navOpen, setNavOpen] = useState(false);
+  const current = channels.find((c) => c.id === channelId);
 
   return (
-    <aside className="sidebar">
+    <aside className={`sidebar ${channelId && !navOpen ? 'nav-collapsed' : ''}`}>
       <header className="brand">
         <img src="/logo.svg" alt="" width={28} height={28} />
         <span>Brusio</span>
+        {current && (
+          <button className="nav-toggle only-mobile" onClick={() => setNavOpen((o) => !o)}>
+            {navOpen ? 'Chiudi' : 'Canali'} {navOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+          </button>
+        )}
       </header>
 
       <nav className="channels">
@@ -29,7 +38,7 @@ export function Sidebar() {
             : (presence[ch.id] ?? []).map((m) => ({ ...m, speaking: false, streaming: false }));
           return (
             <div key={ch.id} className={`channel ${here ? 'active' : ''}`}>
-              <button className="channel-name" onClick={() => !here && void join(ch.id)} title={here ? 'Ci sei dentro' : 'Entra'}>
+              <button className="channel-name" onClick={() => !here && (setNavOpen(false), void join(ch.id))} title={here ? 'Ci sei dentro' : 'Entra'}>
                 <Volume2 size={16} />
                 <span>{ch.name}</span>
                 {members.length > 0 && <span className="count">{members.length}</span>}

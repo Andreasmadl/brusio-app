@@ -376,6 +376,12 @@ function WebAppSettings() {
           )}
         </>
       )}
+      <h3>Sul telefono Android</h3>
+      <p className="dim small">
+        Apri Brusio con <strong>Chrome</strong> → menu <strong>⋮</strong> → <strong>Installa app</strong> (o «Aggiungi a
+        schermata Home»). La voce resta attiva anche mentre giochi: Chrome mostra la notifica «sta usando il microfono».
+        Se si interrompe, in Impostazioni → App → Chrome → Batteria scegli <strong>Senza restrizioni</strong>.
+      </p>
       <h3>Avvio con Windows</h3>
       <p className="dim small">
         Con Edge: apri <code>edge://apps</code>, clic destro su Brusio → <strong>Avvia automaticamente all'accesso</strong>. Con
