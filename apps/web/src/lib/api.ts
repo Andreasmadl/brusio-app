@@ -79,6 +79,7 @@ export const api = {
   loginWithCode: (code: string) => call<Me>('POST', '/api/auth/code', { code }),
   logout: () => call<{ ok: true }>('POST', '/api/auth/logout'),
   channels: () => call<Channel[]>('GET', '/api/channels'),
+  diag: (msg: string) => call<{ ok: boolean }>('POST', '/api/diag', { msg }).catch(() => undefined),
   token: (channelId: string, deviceId: string, takeover = false) =>
     call<TokenResponse>('POST', `/api/channels/${encodeURIComponent(channelId)}/token`, { deviceId, takeover }),
   sounds: () => call<Sound[]>('GET', '/api/sounds'),

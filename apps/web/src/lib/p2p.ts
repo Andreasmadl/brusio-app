@@ -9,6 +9,16 @@
 //   per conto suo da dove ASCOLTARE l'altro: in modalità diretta la sua traccia sul server non si riceve più.
 //   La voce va comunque anche al server, per gli altri del canale e per l'indicatore di chi parla.
 import type { Room } from 'livekit-client';
+import { api } from './api';
+
+/** Opus: la banda la decide chi RICEVE (fmtp della descrizione remota). Voce 64 kbit/s, audio del gioco stereo 128. */
+const opusHq = (sdp: string, stereo = false) =>
+  sdp.replace(/^(a=fmtp:(\d+) [^\r\n]*useinbandfec=1[^\r\n]*)/gm, (line) =>
+    line.includes('maxaveragebitrate') ? line : `${line};maxaveragebitrate=${stereo ? 128000 : 64000}${stereo ? ';stereo=1;sprop-stereo=1' : ''}`,
+  );
+
+/** segnala al server perché il diretto non è riuscito (finisce nel log, serve a capire i casi reali) */
+const diag = (msg: string) => void api.diag(`p2p: ${msg}`);
 
 export const P2P_TOPIC = 'brusio.p2p';
 
@@ -296,7 +306,7 @@ export async function onSignal(from: string, raw: Uint8Array) {
     if (msg.t === 'offer') {
       if (p) removePeer(from);
       p = newPeer(from, false);
-      await p.pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
+      await p.pc.setRemoteDescription({ type: 'offer', sdp: opusHq(msg.sdp) });
       const mic = host?.micTrack();
       for (const t of p.pc.getTransceivers()) {
         t.direction = 'sendrecv';
@@ -307,7 +317,7 @@ export async function onSignal(from: string, raw: Uint8Array) {
       await p.pc.setLocalDescription(answer);
       await send(from, { t: 'answer', sdp: answer.sdp ?? '' });
     } else if (msg.t === 'answer' && p) {
-      await p.pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+      await p.pc.setRemoteDescription({ type: 'answer', sdp: opusHq(msg.sdp) });
       await flushIce(p);
     } else if (msg.t === 'ice' && p) {
       if (p.pc.remoteDescription) await p.pc.addIceCandidate(msg.c).catch(() => {});
@@ -388,19 +398,21 @@ export function watchStream(id: string): boolean {
       s.timer = null;
       host?.changed();
     } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
-      fallback(s);
+      fallback(s, `stato ${pc.connectionState}`);
     }
   };
   s.timer = setTimeout(() => {
-    if (inStream === s && !s.ok) fallback(s);
+    if (inStream === s && !s.ok)
+      fallback(s, `timeout: segnalazione ${pc.signalingState}, ICE ${pc.iceConnectionState}, connessione ${pc.connectionState}`);
   }, CONNECT_TIMEOUT);
   void send(id, { t: 'sw' });
   host?.changed();
   return true;
 }
 
-function fallback(s: InStream) {
+function fallback(s: InStream, why: string) {
   if (inStream !== s) return;
+  diag(`stream da ${s.id} via server: ${why}`);
   closeIn(true);
   host?.streamFallback(s.id);
 }
@@ -440,7 +452,11 @@ export const directWatchers = () => [...outStreams.keys()];
 async function startOut(id: string) {
   closeOut(id);
   const tr = host?.screenTracks();
-  if (!tr?.video || !isDirect(id)) return void send(id, { t: 'su', o: 1 }); // non posso: lui guarderà via server
+  // decide chi guarda (la sua voce mi arriva in diretto); qui basta che il collegamento ci sia
+  if (!tr?.video || peers.get(id)?.pc.connectionState !== 'connected') {
+    diag(`non trasmetto in diretto a ${id}: ${tr?.video ? 'collegamento non attivo' : 'nessuna traccia video'}`);
+    return void send(id, { t: 'su', o: 1 });
+  } // non posso: lui guarderà via server
   const pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
   const o = { pc, pendingIce: [] as RTCIceCandidateInit[] };
   outStreams.set(id, o);
@@ -458,13 +474,13 @@ async function startOut(id: string) {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     const params = vt.sender.getParameters();
-    // in diretto la rete di casa regge di più: il doppio della banda scelta
-    params.encodings = [{ ...(params.encodings?.[0] ?? {}), maxBitrate: tr.kbps * 2000, maxFramerate: tr.fps }];
+    params.encodings = [{ ...(params.encodings?.[0] ?? {}), maxBitrate: tr.kbps * 1000, maxFramerate: tr.fps }];
     (params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference = tr.keep;
     await vt.sender.setParameters(params).catch(() => {});
     await send(id, { t: 'so', sdp: offer.sdp ?? '' });
   } catch (e) {
     console.warn('stream diretto', e);
+    diag(`offerta stream a ${id} fallita: ${String(e)}`);
     closeOut(id, true);
   }
 }
@@ -476,7 +492,7 @@ async function onStreamSignal(from: string, msg: Signal) {
     if (msg.t === 'su') {
       // da chi trasmette: non trasmette più in diretto → via server; dallo spettatore: smette di guardare
       if (msg.o) {
-        if (inStream?.id === from) fallback(inStream);
+        if (inStream?.id === from) fallback(inStream, 'chi trasmette ha risposto «non in diretto»');
       } else closeOut(from);
       return;
     }
@@ -495,9 +511,12 @@ async function onStreamSignal(from: string, msg: Signal) {
       // partenza a 4 Mbit/s invece dei ~300 kbit/s standard: niente immagine sgranata nei primi secondi
       // e mai sotto i 2 Mbit/s: con lo schermo fermo la stima della banda non sale da sola e Chrome
       // scenderebbe a 640×360 (le righe SDP finiscono con \r\n: niente $ nella regex)
-      const sdp = msg.sdp.replace(
-        /^(a=fmtp:\d+ [^\r\n]*packetization-mode[^\r\n]*)/gm,
-        '$1;x-google-start-bitrate=4000;x-google-min-bitrate=2000',
+      const sdp = opusHq(
+        msg.sdp.replace(
+          /^(a=fmtp:\d+ [^\r\n]*packetization-mode[^\r\n]*)/gm,
+          '$1;x-google-start-bitrate=6000;x-google-min-bitrate=2000',
+        ),
+        true,
       );
       await o.pc.setRemoteDescription({ type: 'answer', sdp });
       for (const c of o.pendingIce.splice(0)) await o.pc.addIceCandidate(c).catch(() => {});
@@ -511,7 +530,8 @@ async function onStreamSignal(from: string, msg: Signal) {
     }
   } catch (e) {
     console.warn('stream diretto', from, e);
-    if (inStream?.id === from) fallback(inStream);
+    if (inStream?.id === from) fallback(inStream, `errore ${msg.t}: ${String(e)}`);
+    else diag(`errore stream ${msg.t} da ${from}: ${String(e)}`);
     closeOut(from, true);
   }
 }

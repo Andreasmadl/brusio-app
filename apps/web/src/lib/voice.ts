@@ -11,12 +11,14 @@ import {
   Room,
   RoomEvent,
   Track,
+  AudioPresets,
+  ScreenSharePresets,
 } from 'livekit-client';
 import { ATTR_DEAFENED, ATTR_PING, ATTR_WATCHING, DATA_TOPIC, type DataMessage } from '@brusio/shared';
 import { micEngine } from '../audio/engine';
 import { api, ApiError } from './api';
 import { onSoundMessage, playPresenceSound } from './sounds';
-import { useApp, useSettings, type StreamQuality, type VoiceParticipant } from './store';
+import { useApp, useSettings, type VoiceParticipant } from './store';
 
 const HOLDER = 'voice';
 const supportsSinkOnContext = typeof AudioContext !== 'undefined' && 'setSinkId' in AudioContext.prototype;
@@ -152,13 +154,13 @@ p2p.initP2P({
   },
   screenTracks: () => {
     const lp = room?.localParticipant;
-    const q = STREAM_QUALITY[settings().streamQuality] ?? STREAM_QUALITY.fluido;
+    const q = STREAM;
     return {
       video: lp?.getTrackPublication(Track.Source.ScreenShare)?.track?.mediaStreamTrack ?? null,
       audio: lp?.getTrackPublication(Track.Source.ScreenShareAudio)?.track?.mediaStreamTrack ?? null,
-      kbps: q.kbps,
+      kbps: q.kbpsDirect,
       fps: q.fps,
-      keep: q.keep,
+      keep: 'balanced' as RTCDegradationPreference,
     };
   },
   streamFallback: () => {
@@ -274,7 +276,7 @@ export async function join(channelId: string, takeover = false) {
       source: Track.Source.Microphone,
       dtx: true,
       red: true,
-      audioPreset: { maxBitrate: 32_000 },
+      audioPreset: { maxBitrate: 64_000 }, // la voce al massimo per Opus mono; DTX e RED la tengono leggera
       forceStereo: false,
     });
     if (app().muted || app().deafened) await localTrack.mute();
@@ -351,19 +353,14 @@ export const isInRoom = () => !!room;
 // ── condivisione schermo ─────────────────────────────────────────────────────
 // Parte via server (LiveKit). Con dynacast, finché nessuno guarda il PC di chi condivide non codifica niente.
 // H.264: sui PC Windows usa l'encoder della scheda video, così il gioco non perde FPS.
-export const STREAM_QUALITY: Record<
-  StreamQuality,
-  { label: string; w: number; h: number; fps: number; kbps: number; keep: RTCDegradationPreference }
-> = {
-  // keep: cosa sacrificare se mancano rete o CPU (fluido = la nitidezza, nitido = i fotogrammi)
-  fluido: { label: 'Fluido · 720p 60 fps', w: 1280, h: 720, fps: 60, kbps: 5000, keep: 'maintain-framerate' },
-  nitido: { label: 'Nitido · 1080p 30 fps', w: 1920, h: 1080, fps: 30, kbps: 6000, keep: 'maintain-resolution' },
-  massimo: { label: 'Massimo · 1080p 60 fps', w: 1920, h: 1080, fps: 60, kbps: 10000, keep: 'balanced' },
-};
+// Sempre al massimo (1080p 60 fps); se la linea o il PC non reggono, WebRTC abbassa da solo un po' di
+// risoluzione e un po' di fotogrammi ('balanced') e risale appena può. Via server c'è anche una copia a
+// 720p 30 fps (simulcast): chi ha la linea scarsa riceve quella, gli altri restano al massimo.
+export const STREAM = { w: 1920, h: 1080, fps: 60, kbpsServer: 12_000, kbpsDirect: 20_000 } as const;
 
 export async function startSharing(): Promise<void> {
   if (!room) return;
-  const q = STREAM_QUALITY[settings().streamQuality] ?? STREAM_QUALITY.fluido;
+  const q = STREAM;
   await room.localParticipant.setScreenShareEnabled(
     true,
     {
@@ -377,9 +374,13 @@ export async function startSharing(): Promise<void> {
     {
       videoCodec: 'h264',
       backupCodec: false,
-      simulcast: false,
-      screenShareEncoding: { maxBitrate: q.kbps * 1000, maxFramerate: q.fps },
-      degradationPreference: q.keep,
+      simulcast: true,
+      screenShareSimulcastLayers: [ScreenSharePresets.h720fps30],
+      screenShareEncoding: { maxBitrate: q.kbpsServer * 1000, maxFramerate: q.fps },
+      degradationPreference: 'balanced',
+      // audio del gioco: stereo ad alta qualità
+      audioPreset: AudioPresets.musicHighQualityStereo,
+      forceStereo: true,
       dtx: false,
       red: false,
     },

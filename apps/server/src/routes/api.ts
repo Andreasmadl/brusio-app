@@ -35,6 +35,17 @@ export async function apiRoutes(app: FastifyInstance) {
     return me;
   });
 
+  // ── diagnostica: i client segnalano problemi (es. collegamento diretto non riuscito) nel log del server ──
+  app.post<{ Body: { msg?: string } }>(
+    '/api/diag',
+    { preHandler: requireUser, config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    async (req) => {
+      const msg = String(req.body?.msg ?? '').slice(0, 600);
+      req.log.warn({ diag: msg, user: req.user?.username, ua: req.headers['user-agent'] }, 'diagnostica dal client');
+      return { ok: true };
+    },
+  );
+
   // ── canali ───────────────────────────────────────────────────────────────
   app.get('/api/channels', { preHandler: requireUser }, async () => listChannels());
 

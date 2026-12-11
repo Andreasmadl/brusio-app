@@ -1,8 +1,8 @@
 // Condivisione schermo: pulsante per condividere, «Guarda» sulle schede, riquadro dello stream.
 import { useEffect, useRef, useState } from 'react';
 import { Maximize, MonitorUp, MonitorX, Volume2, X } from 'lucide-react';
-import { useApp, useSettings, type StreamQuality } from '../lib/store';
-import { applyAllVolumes, canShareScreen, screenTrack, startSharing, STREAM_QUALITY, stopSharing, stopWatching } from '../lib/voice';
+import { useApp, useSettings } from '../lib/store';
+import { applyAllVolumes, canShareScreen, screenTrack, startSharing, stopSharing, stopWatching } from '../lib/voice';
 import { directStream, directStreamStats } from '../lib/p2p';
 import { useName } from '../lib/names';
 
@@ -12,8 +12,6 @@ export function ShareButton() {
   const sharing = useApp((s) => s.sharing);
   const me = useApp((s) => s.me);
   const watchers = useApp((s) => s.participants.find((p) => p.isLocal)?.watchers.length ?? 0);
-  const quality = useSettings((s) => s.settings.streamQuality);
-  const patch = useSettings((s) => s.patch);
   const [open, setOpen] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   if (conn !== 'connected' || !me || !canShareScreen()) return null;
@@ -39,13 +37,9 @@ export function ShareButton() {
       </button>
       {open && (
         <div className="share-pop">
-          <div className="small dim">Qualità</div>
-          {(Object.keys(STREAM_QUALITY) as StreamQuality[]).map((k) => (
-            <label key={k} className="radio">
-              <input type="radio" checked={quality === k} onChange={() => patch({ streamQuality: k })} />
-              {STREAM_QUALITY[k].label}
-            </label>
-          ))}
+          <p className="small">
+            <strong>Qualità massima</strong> (1080p 60 fps): se la linea non regge si abbassa da sola e risale appena può.
+          </p>
           <p className="dim small">
             Parte solo quando qualcuno clicca «Guarda». Per l'audio del gioco scegli «Schermo intero» e spunta «Condividi audio
             di sistema».
