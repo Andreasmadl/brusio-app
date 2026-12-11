@@ -1,0 +1,298 @@
+import { useEffect, useState } from 'react';
+import { ArrowDown, ArrowUp, Copy, Pencil, Trash2 } from 'lucide-react';
+import type { AdminInvite, AdminUser, CreatedInvite, InviteKind } from '@brusio/shared';
+import { api, ApiError } from '../lib/api';
+import { useApp } from '../lib/store';
+import { Avatar } from './Avatar';
+
+const when = (t: number | null) =>
+  t ? new Date(t).toLocaleString('it-IT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+const errText = (e: unknown) => (e instanceof ApiError ? (e.message !== e.code ? e.message : e.code.replace(/_/g, ' ')) : String(e));
+
+async function copy(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function AdminPanel() {
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <div className="settings">
+      <Invites onError={setErr} />
+      <Users onError={setErr} />
+      <Channels onError={setErr} />
+      {err && <p className="error">{err}</p>}
+    </div>
+  );
+}
+
+function Invites({ onError }: { onError: (s: string | null) => void }) {
+  const [list, setList] = useState<AdminInvite[]>([]);
+  const [kind, setKind] = useState<InviteKind>('personale');
+  const [hours, setHours] = useState(72);
+  const [uses, setUses] = useState(15);
+  const [note, setNote] = useState('');
+  const [created, setCreated] = useState<CreatedInvite | null>(null);
+  const [copied, setCopied] = useState(false);
+  const reload = () => void api.adminInvites().then(setList).catch((e) => onError(errText(e)));
+  useEffect(reload, []);
+
+  function pickKind(k: InviteKind) {
+    setKind(k);
+    setHours(k === 'gruppo' ? 168 : 72);
+  }
+
+  async function create() {
+    onError(null);
+    try {
+      const inv = await api.adminCreateInvite(kind, hours, kind === 'gruppo' ? uses : 1, note);
+      setCreated(inv);
+      setCopied(await copy(inv.url));
+      setNote('');
+      reload();
+    } catch (e) {
+      onError(errText(e));
+    }
+  }
+
+  const status = (i: AdminInvite) =>
+    i.revoked ? 'annullato' : i.uses >= i.maxUses ? 'completo' : i.expiresAt < Date.now() ? 'scaduto' : 'attivo';
+
+  return (
+    <>
+      <h3>Inviti</h3>
+      <div className="segmented" role="radiogroup" aria-label="Tipo di invito">
+        <button className={kind === 'personale' ? 'active' : ''} onClick={() => pickKind('personale')}>
+          👤 Personale
+        </button>
+        <button className={kind === 'gruppo' ? 'active' : ''} onClick={() => pickKind('gruppo')}>
+          👥 Gruppo
+        </button>
+      </div>
+      <p className="dim small">
+        {kind === 'personale'
+          ? 'Un link per una sola persona: dopo che è entrata non vale più.'
+          : 'Un solo link per tutta la compagnia: lo mandi nel gruppo WhatsApp e ognuno crea il suo account.'}
+      </p>
+      <div className="row wrap">
+        <input
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder={kind === 'gruppo' ? 'Nome del gruppo (facoltativo)' : 'Per chi (facoltativo)'}
+          maxLength={60}
+        />
+        <select value={hours} onChange={(e) => setHours(Number(e.target.value))} aria-label="Scadenza">
+          <option value={24}>1 giorno</option>
+          <option value={72}>3 giorni</option>
+          <option value={168}>7 giorni</option>
+          <option value={720}>30 giorni</option>
+        </select>
+        {kind === 'gruppo' && (
+          <select value={uses} onChange={(e) => setUses(Number(e.target.value))} aria-label="Quante persone">
+            <option value={5}>fino a 5 persone</option>
+            <option value={10}>fino a 10 persone</option>
+            <option value={15}>fino a 15 persone</option>
+            <option value={20}>fino a 20 persone</option>
+          </select>
+        )}
+        <button className="primary" onClick={() => void create()}>
+          Crea link
+        </button>
+      </div>
+      {created && (
+        <div className="invite-created">
+          <code>{created.url}</code>
+          <button className="icon" title="Copia" onClick={() => void copy(created.url).then(setCopied)}>
+            <Copy size={16} />
+          </button>
+          <span className="small ok">{copied ? 'Copiato!' : ''}</span>
+          <p className="dim small block">Il link si vede solo adesso: mandalo su WhatsApp o Telegram.</p>
+        </div>
+      )}
+      {list.length > 0 && (
+        <ul className="list">
+          {list.map((i) => {
+            const st = status(i);
+            return (
+              <li key={i.id} className={st === 'attivo' ? '' : 'disabled'}>
+                <span>{i.kind === 'gruppo' ? '👥' : '👤'}</span>
+                <span className="grow">
+                  {i.note ?? (i.kind === 'gruppo' ? 'Invito di gruppo' : 'Invito personale')}{' '}
+                  <span className="dim small">
+                    · {st}
+                    {i.kind === 'gruppo' && ` · ${i.uses}/${i.maxUses}`}
+                    {st === 'attivo' && ` · scade ${when(i.expiresAt)}`}
+                  </span>
+                  {i.joined.length > 0 && <span className="small block">Entrati: {i.joined.join(', ')}</span>}
+                </span>
+                {st === 'attivo' && <button onClick={() => void api.adminRevokeInvite(i.id).then(reload)}>Annulla</button>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </>
+  );
+}
+
+function Users({ onError }: { onError: (s: string | null) => void }) {
+  const me = useApp((s) => s.me)!;
+  const [list, setList] = useState<AdminUser[]>([]);
+  const [code, setCode] = useState<{ id: string; code: string } | null>(null);
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const reload = () => void api.adminUsers().then(setList).catch((e) => onError(errText(e)));
+  useEffect(reload, []);
+
+  const act = (p: Promise<unknown>) =>
+    void p
+      .then(reload)
+      .catch((e) => onError(errText(e)))
+      .finally(() => setConfirm(null));
+
+  return (
+    <>
+      <h3>Persone ({list.filter((u) => !u.disabled).length})</h3>
+      <ul className="list">
+        {list.map((u) => (
+          <li key={u.id} className={u.disabled ? 'disabled' : ''}>
+            <Avatar name={u.displayName} userId={u.id} size={32} />
+            <span className="grow">
+              {u.displayName} {u.role === 'admin' && <span className="badge">admin</span>}
+              {u.disabled && <span className="badge off">bloccato</span>}
+              <span className="dim small block">
+                @{u.username} · {u.passkeys ? `${u.passkeys} passkey` : 'nessuna passkey'} · visto {when(u.lastSeenAt)}
+              </span>
+              {code?.id === u.id && (
+                <span className="small block">
+                  Codice (24 h, una volta): <code>{code.code}</code>
+                </span>
+              )}
+            </span>
+            {!u.disabled && (
+              <button
+                title="Codice d'accesso di riserva (PC nuovo, passkey persa)"
+                onClick={() =>
+                  void api
+                    .adminUserCode(u.id)
+                    .then((r) => setCode({ id: u.id, code: r.code }))
+                    .catch((e) => onError(errText(e)))
+                }
+              >
+                Codice
+              </button>
+            )}
+            {u.id !== me.id &&
+              (confirm === u.id ? (
+                <>
+                  <button
+                    className="danger"
+                    onClick={() => act(api.adminUpdateUser(u.id, { disabled: !u.disabled }))}
+                  >
+                    {u.disabled ? 'Sblocca' : 'Blocca'}
+                  </button>
+                  <button onClick={() => setConfirm(null)}>No</button>
+                </>
+              ) : (
+                <>
+                  <button onClick={() => act(api.adminUpdateUser(u.id, { role: u.role === 'admin' ? 'member' : 'admin' }))}>
+                    {u.role === 'admin' ? 'Togli admin' : 'Rendi admin'}
+                  </button>
+                  <button onClick={() => setConfirm(u.id)}>{u.disabled ? 'Sblocca…' : 'Blocca…'}</button>
+                </>
+              ))}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+function Channels({ onError }: { onError: (s: string | null) => void }) {
+  const channels = useApp((s) => s.channels);
+  const set = useApp((s) => s.set);
+  const [name, setName] = useState('');
+  const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
+  const [confirm, setConfirm] = useState<string | null>(null);
+
+  const act = (p: Promise<typeof channels>) =>
+    void p
+      .then((c) => set({ channels: c }))
+      .catch((e) => onError(errText(e)))
+      .finally(() => {
+        setConfirm(null);
+        setEditing(null);
+      });
+
+  return (
+    <>
+      <h3>Canali</h3>
+      <ul className="list">
+        {channels.map((c, i) => (
+          <li key={c.id}>
+            {editing?.id === c.id ? (
+              <>
+                <input
+                  className="grow"
+                  autoFocus
+                  value={editing.name}
+                  maxLength={32}
+                  onChange={(e) => setEditing({ id: c.id, name: e.target.value })}
+                  onKeyDown={(e) => e.key === 'Enter' && act(api.adminUpdateChannel(c.id, { name: editing.name }))}
+                />
+                <button className="primary" onClick={() => act(api.adminUpdateChannel(c.id, { name: editing.name }))}>
+                  Salva
+                </button>
+              </>
+            ) : (
+              <>
+                <span className="grow">{c.name}</span>
+                <button className="icon" title="Su" disabled={i === 0} onClick={() => act(api.adminUpdateChannel(c.id, { move: 'up' }))}>
+                  <ArrowUp size={16} />
+                </button>
+                <button
+                  className="icon"
+                  title="Giù"
+                  disabled={i === channels.length - 1}
+                  onClick={() => act(api.adminUpdateChannel(c.id, { move: 'down' }))}
+                >
+                  <ArrowDown size={16} />
+                </button>
+                <button className="icon" title="Rinomina" onClick={() => setEditing({ id: c.id, name: c.name })}>
+                  <Pencil size={16} />
+                </button>
+                {confirm === c.id ? (
+                  <>
+                    <button className="danger" onClick={() => act(api.adminDeleteChannel(c.id))}>
+                      Elimina
+                    </button>
+                    <button onClick={() => setConfirm(null)}>No</button>
+                  </>
+                ) : (
+                  <button className="icon" title="Elimina canale" onClick={() => setConfirm(c.id)}>
+                    <Trash2 size={16} />
+                  </button>
+                )}
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+      <div className="row">
+        <input value={name} maxLength={32} onChange={(e) => setName(e.target.value)} placeholder="Nuovo canale" />
+        <button
+          disabled={name.trim().length < 2}
+          onClick={() => {
+            act(api.adminCreateChannel(name));
+            setName('');
+          }}
+        >
+          Aggiungi
+        </button>
+      </div>
+    </>
+  );
+}

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="it">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Brusio</title>
+    <style>
+      html, body { height: 100%; margin: 0; background: #101318; color: #e9e6e1; font-family: 'Segoe UI', system-ui, sans-serif; }
+      body { display: grid; place-items: center; text-align: center; user-select: none; }
+      p { color: #8d95a3; margin: 6px 0; }
+      button { margin-top: 14px; background: #f5a524; color: #1a1407; border: 0; border-radius: 8px; padding: 9px 18px; font: inherit; font-weight: 650; cursor: pointer; }
+      .hidden { display: none; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <img src="logo.svg" width="72" height="72" alt="" />
+      <h2>Brusio</h2>
+      <p id="msg">Connessione…</p>
+      <button id="retry" class="hidden">Riprova</button>
+    </main>
+    <script>
+      // Pagina locale dell'app: controlla che il server risponda, poi apre il sito.
+      // Se il server non risponde (niente rete, VPS in pausa) riprova da sola ogni 10 secondi.
+      const SITE = 'https://brusio.andreasmadl.com/';
+      const msg = document.getElementById('msg');
+      const retry = document.getElementById('retry');
+      let timer;
+      async function tryOpen() {
+        clearTimeout(timer);
+        msg.textContent = 'Connessione…';
+        retry.classList.add('hidden');
+        const ctl = new AbortController();
+        const t = setTimeout(() => ctl.abort(), 6000);
+        try {
+          await fetch(SITE + 'api/health', { mode: 'no-cors', cache: 'no-store', signal: ctl.signal });
+          location.replace(SITE);
+        } catch {
+          msg.textContent = 'Server non raggiungibile. Riprovo tra poco…';
+          retry.classList.remove('hidden');
+          timer = setTimeout(tryOpen, 10000);
+        } finally {
+          clearTimeout(t);
+        }
+      }
+      retry.onclick = tryOpen;
+      tryOpen();
+    </script>
+  </body>
+</html>

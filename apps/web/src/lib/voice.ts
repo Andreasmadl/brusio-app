@@ -1,0 +1,349 @@
+// Sessione vocale: un canale alla volta. Pubblica la traccia elaborata dal MicEngine.
+import {
+  ConnectionQuality,
+  DisconnectReason,
+  LocalAudioTrack,
+  type Participant,
+  type RemoteParticipant,
+  type RemoteTrack,
+  type RemoteTrackPublication,
+  type RemoteVideoTrack,
+  Room,
+  RoomEvent,
+  Track,
+} from 'livekit-client';
+import { ATTR_DEAFENED, ATTR_WATCHING, DATA_TOPIC, type DataMessage } from '@brusio/shared';
+import { micEngine } from '../audio/engine';
+import { api, ApiError } from './api';
+import { onSoundMessage, playPresenceSound } from './sounds';
+import { useApp, useSettings, type StreamQuality, type VoiceParticipant } from './store';
+
+const HOLDER = 'voice';
+const supportsSinkOnContext = typeof AudioContext !== 'undefined' && 'setSinkId' in AudioContext.prototype;
+
+let room: Room | null = null;
+let localTrack: LocalAudioTrack | null = null;
+let joinSeq = 0;
+/** false finché la connessione non è completa: chi c'era già non fa partire il suono d'ingresso */
+let ready = false;
+
+const app = () => useApp.getState();
+
+// L'audio degli altri va collegato a un elemento <audio> (con webAudioMix l'elemento resta muto e il suono
+// passa dal grafo WebAudio, che permette volumi oltre il 100% e la scelta dell'uscita).
+let audioBox: HTMLDivElement | null = null;
+function audioContainer() {
+  if (!audioBox) {
+    audioBox = document.createElement('div');
+    audioBox.id = 'brusio-audio';
+    audioBox.hidden = true;
+    document.body.appendChild(audioBox);
+  }
+  return audioBox;
+}
+
+/** cosa voglio ricevere: la voce di tutti; lo schermo (video + audio del gioco) solo di chi sto guardando */
+function wanted(pub: RemoteTrackPublication, p: RemoteParticipant) {
+  if (pub.source === Track.Source.Microphone) return true;
+  if (pub.source === Track.Source.ScreenShare || pub.source === Track.Source.ScreenShareAudio) return app().watching === p.identity;
+  return false;
+}
+
+function syncSubscriptions() {
+  room?.remoteParticipants.forEach((p) =>
+    p.trackPublications.forEach((pub) => {
+      const want = wanted(pub, p);
+      if (pub.isDesired !== want) pub.setSubscribed(want);
+    }),
+  );
+}
+
+/** id di questo dispositivo/browser (stesso id = stesso dispositivo: niente domanda «usa questo») */
+function deviceId(): string {
+  const k = 'brusio.device';
+  let id = localStorage.getItem(k);
+  if (!id) {
+    id = crypto.randomUUID().replace(/-/g, '').slice(0, 20);
+    localStorage.setItem(k, id);
+  }
+  return id;
+}
+const settings = () => useSettings.getState().settings;
+
+function qualityName(q: ConnectionQuality): string {
+  return q ?? 'unknown';
+}
+
+function snapshot() {
+  if (!room) return;
+  const list: VoiceParticipant[] = [];
+  const all: Participant[] = [room.localParticipant, ...room.remoteParticipants.values()];
+  for (const p of all) {
+    const mic = p.getTrackPublication(Track.Source.Microphone);
+    const isLocal = p === room.localParticipant;
+    const screen = p.getTrackPublication(Track.Source.ScreenShare);
+    list.push({
+      id: p.identity,
+      name: p.name || p.identity,
+      isLocal,
+      speaking: isLocal ? app().localOpen && !app().muted : p.isSpeaking,
+      muted: isLocal ? app().muted : !mic || mic.isMuted,
+      deafened: p.attributes[ATTR_DEAFENED] === '1',
+      quality: qualityName(p.connectionQuality),
+      streaming: !!screen && !screen.isMuted,
+      watchers: all.filter((o) => o !== p && o.attributes[ATTR_WATCHING] === p.identity).map((o) => o.identity),
+    });
+  }
+  // la persona che guardavo ha smesso di condividere o è uscita
+  const w = app().watching;
+  if (w && !list.some((x) => x.id === w && x.streaming)) void stopWatching();
+  list.sort((a, b) => a.name.localeCompare(b.name, 'it'));
+  app().set({ participants: list });
+}
+
+/** volume effettivo di una persona (0 se ho il deafen) */
+function applyVolume(p: RemoteParticipant) {
+  const cap = (v: number) => (supportsSinkOnContext ? v : Math.min(v, 1));
+  const deaf = app().deafened;
+  p.setVolume(cap(deaf ? 0 : (settings().userVolumes[p.identity] ?? 1)), Track.Source.Microphone);
+  p.setVolume(cap(deaf ? 0 : settings().streamVolume), Track.Source.ScreenShareAudio);
+}
+
+export function applyAllVolumes() {
+  room?.remoteParticipants.forEach(applyVolume);
+}
+
+export async function join(channelId: string, takeover = false) {
+  const seq = ++joinSeq;
+  await leave();
+  app().set({ takeover: undefined, notice: undefined });
+  // prima chiedo il token: se sono collegato da un altro dispositivo non apro nemmeno il microfono
+  let tok: { token: string; url: string };
+  try {
+    tok = await api.token(channelId, deviceId(), takeover);
+  } catch (e) {
+    if (e instanceof ApiError && e.code === 'gia_connesso' && e.channelId) {
+      app().set({ takeover: { channelId, otherChannelId: e.channelId } });
+      return;
+    }
+    app().set({ conn: 'error', connError: e instanceof Error ? e.message : String(e) });
+    return;
+  }
+  if (seq !== joinSeq) return;
+  app().set({ channelId, conn: 'connecting', connError: undefined, participants: [] });
+  try {
+    await micEngine.acquire(HOLDER, settings());
+    const { token, url } = tok;
+    if (seq !== joinSeq) return;
+
+    const r = new Room({
+      adaptiveStream: false,
+      // dynacast: se nessuno guarda il mio schermo, il mio PC non codifica nemmeno il video
+      dynacast: true,
+      webAudioMix: supportsSinkOnContext,
+      audioOutput: { deviceId: settings().outputDeviceId || 'default' },
+      stopLocalTrackOnUnpublish: false,
+      disconnectOnPageLeave: true,
+    });
+    room = r;
+    (globalThis as { __brusioRoom?: Room }).__brusioRoom = r; // per la diagnostica dalla console
+
+    ready = false;
+    r.on(RoomEvent.ParticipantConnected, (p) => {
+      applyVolume(p);
+      if (ready) playPresenceSound(p.identity, 'entry');
+      snapshot();
+    })
+      .on(RoomEvent.ParticipantDisconnected, (p) => {
+        if (ready) playPresenceSound(p.identity, 'exit');
+        snapshot();
+      })
+      .on(RoomEvent.DataReceived, (payload, participant, _kind, topic) => {
+        // i suoni li manda SOLO il server: un messaggio da un partecipante si ignora
+        if (participant || topic !== DATA_TOPIC) return;
+        try {
+          const m = JSON.parse(new TextDecoder().decode(payload)) as DataMessage;
+          if (m.t === 'sound') onSoundMessage(m);
+        } catch {
+          /* messaggio non valido */
+        }
+      })
+      .on(RoomEvent.ActiveSpeakersChanged, snapshot)
+      .on(RoomEvent.TrackMuted, snapshot)
+      .on(RoomEvent.TrackUnmuted, snapshot)
+      .on(RoomEvent.TrackPublished, (pub, p) => {
+        if (wanted(pub, p)) pub.setSubscribed(true);
+        snapshot();
+      })
+      .on(RoomEvent.TrackUnpublished, snapshot)
+      .on(RoomEvent.TrackSubscribed, (track: RemoteTrack, _pub, p) => {
+        if (track.kind === Track.Kind.Audio) audioContainer().appendChild(track.attach());
+        applyVolume(p);
+        snapshot();
+      })
+      .on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack) => {
+        track.detach().forEach((el) => el.remove());
+        snapshot();
+      })
+      .on(RoomEvent.LocalTrackUnpublished, (pub) => {
+        // anche quando si preme «Interrompi condivisione» nella barra del browser
+        if (pub.source === Track.Source.ScreenShare) app().set({ sharing: false });
+        snapshot();
+      })
+      .on(RoomEvent.ParticipantAttributesChanged, snapshot)
+      .on(RoomEvent.ConnectionQualityChanged, snapshot)
+      .on(RoomEvent.Reconnecting, () => app().set({ conn: 'reconnecting' }))
+      .on(RoomEvent.Reconnected, () => app().set({ conn: 'connected' }))
+      .on(RoomEvent.Disconnected, (reason) => {
+        if (room !== r) return;
+        void cleanup('idle');
+        if (reason === DisconnectReason.DUPLICATE_IDENTITY || reason === DisconnectReason.PARTICIPANT_REMOVED) {
+          app().set({ notice: 'Ora sei collegato da un altro dispositivo.' });
+        }
+      });
+
+    // niente iscrizione automatica: la voce sì, lo schermo solo quando clicco «Guarda»
+    await r.connect(url, token, { autoSubscribe: false });
+    if (seq !== joinSeq) {
+      await r.disconnect();
+      return;
+    }
+    syncSubscriptions();
+
+    const mediaTrack = micEngine.track;
+    if (!mediaTrack) throw new Error('microfono non disponibile');
+    localTrack = new LocalAudioTrack(mediaTrack, undefined, true);
+    await r.localParticipant.publishTrack(localTrack, {
+      source: Track.Source.Microphone,
+      dtx: true,
+      red: true,
+      audioPreset: { maxBitrate: 32_000 },
+      forceStereo: false,
+    });
+    if (app().muted || app().deafened) await localTrack.mute();
+    if (app().deafened) await r.localParticipant.setAttributes({ [ATTR_DEAFENED]: '1' });
+    await r.startAudio().catch(() => {});
+    applyAllVolumes();
+    app().set({ conn: 'connected' });
+    ready = true;
+    const me = app().me;
+    if (me) playPresenceSound(me.id, 'entry');
+    snapshot();
+  } catch (e) {
+    if (seq !== joinSeq) return;
+    console.error(e);
+    await cleanup('error', e instanceof Error ? e.message : String(e));
+  }
+}
+
+async function cleanup(conn: 'idle' | 'error', err?: string) {
+  ready = false;
+  const r = room;
+  room = null;
+  localTrack = null;
+  if (r) await r.disconnect().catch(() => {});
+  if (audioBox) audioBox.replaceChildren();
+  await micEngine.release(HOLDER);
+  app().set({ channelId: null, conn, connError: err, participants: [], localOpen: false, watching: null, sharing: false });
+}
+
+export async function leave() {
+  if (!room) return;
+  await cleanup('idle');
+}
+
+export async function setMuted(muted: boolean) {
+  // togliere il mute toglie anche il deafen (come ci si aspetta)
+  if (!muted && app().deafened) await setDeafened(false);
+  app().set({ muted });
+  if (localTrack) await (muted ? localTrack.mute() : localTrack.unmute());
+  snapshot();
+}
+
+export async function setDeafened(deafened: boolean) {
+  app().set({ deafened });
+  applyAllVolumes();
+  if (localTrack) await (deafened || app().muted ? localTrack.mute() : localTrack.unmute());
+  await room?.localParticipant.setAttributes({ [ATTR_DEAFENED]: deafened ? '1' : '' }).catch(() => {});
+  snapshot();
+}
+
+export async function setOutputDevice(deviceId: string) {
+  await room?.switchActiveDevice('audiooutput', deviceId).catch((e) => console.warn('uscita audio', e));
+}
+
+/** chiamato dal motore del microfono: aggiorna "sto parlando" per me */
+micEngine.onLevel((r) => {
+  if (r.open !== app().localOpen) {
+    app().set({ localOpen: r.open });
+    snapshot();
+  }
+});
+
+export const isInRoom = () => !!room;
+
+// ── condivisione schermo ─────────────────────────────────────────────────────
+// Parte via server (LiveKit). Con dynacast, finché nessuno guarda il PC di chi condivide non codifica niente.
+// H.264: sui PC Windows usa l'encoder della scheda video, così il gioco non perde FPS.
+export const STREAM_QUALITY: Record<StreamQuality, { label: string; w: number; h: number; fps: number; kbps: number }> = {
+  fluido: { label: 'Fluido · 720p 60 fps', w: 1280, h: 720, fps: 60, kbps: 4000 },
+  nitido: { label: 'Nitido · 1080p 30 fps', w: 1920, h: 1080, fps: 30, kbps: 5000 },
+  massimo: { label: 'Massimo · 1080p 60 fps', w: 1920, h: 1080, fps: 60, kbps: 8000 },
+};
+
+export async function startSharing(): Promise<void> {
+  if (!room) return;
+  const q = STREAM_QUALITY[settings().streamQuality] ?? STREAM_QUALITY.fluido;
+  await room.localParticipant.setScreenShareEnabled(
+    true,
+    {
+      audio: true,
+      systemAudio: 'include',
+      contentHint: 'motion',
+      selfBrowserSurface: 'exclude',
+      surfaceSwitching: 'include',
+      resolution: { width: q.w, height: q.h, frameRate: q.fps },
+    },
+    {
+      videoCodec: 'h264',
+      backupCodec: false,
+      simulcast: false,
+      screenShareEncoding: { maxBitrate: q.kbps * 1000, maxFramerate: q.fps },
+      degradationPreference: 'maintain-framerate',
+      dtx: false,
+      red: false,
+    },
+  );
+  app().set({ sharing: true });
+  snapshot();
+}
+
+export async function stopSharing(): Promise<void> {
+  await room?.localParticipant.setScreenShareEnabled(false).catch(() => {});
+  app().set({ sharing: false });
+  snapshot();
+}
+
+export async function watch(identity: string): Promise<void> {
+  if (!room) return;
+  app().set({ watching: identity });
+  syncSubscriptions();
+  await room.localParticipant.setAttributes({ [ATTR_WATCHING]: identity }).catch(() => {});
+  snapshot();
+}
+
+export async function stopWatching(): Promise<void> {
+  if (!app().watching) return;
+  app().set({ watching: null });
+  syncSubscriptions();
+  await room?.localParticipant.setAttributes({ [ATTR_WATCHING]: '' }).catch(() => {});
+  snapshot();
+}
+
+/** traccia video dello schermo di una persona (se ci sono iscritto) */
+export function screenTrack(identity: string): RemoteVideoTrack | undefined {
+  const p = room?.remoteParticipants.get(identity);
+  return p?.getTrackPublication(Track.Source.ScreenShare)?.videoTrack as RemoteVideoTrack | undefined;
+}
+
+export const canShareScreen = () => typeof navigator.mediaDevices?.getDisplayMedia === 'function';

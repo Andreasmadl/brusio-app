@@ -1,0 +1,27 @@
+{
+  "name": "@brusio/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file-if-exists=.env.dev src/server.ts",
+    "build": "tsc -p .",
+    "start": "node dist/server.js",
+    "cli": "node dist/cli.js",
+    "typecheck": "tsc -p . --noEmit"
+  },
+  "dependencies": {
+    "@brusio/shared": "*",
+    "@fastify/cookie": "^11.1.5",
+    "@fastify/rate-limit": "^11.3.0",
+    "@fastify/static": "^11.0.0",
+    "@simplewebauthn/server": "^14.2.0",
+    "better-sqlite3": "^13.2.0",
+    "fastify": "^5.12.9",
+    "livekit-server-sdk": "^2.20.2"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "tsx": "^4.23.15"
+  }
+}

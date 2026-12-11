@@ -1,0 +1,14 @@
+{
+  "identifier": "sito-brusio",
+  "description": "Il sito di Brusio caricato nella finestra principale: solo questi comandi, solo da questo dominio",
+  "windows": ["main"],
+  "remote": { "urls": ["https://brusio.andreasmadl.com/*"] },
+  "permissions": [
+    "core:event:default",
+    "allow-desktop-info",
+    "allow-set-autostart",
+    "allow-set-in-call",
+    "allow-check-updates",
+    "allow-show-window"
+  ]
+}

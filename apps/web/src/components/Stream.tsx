@@ -1,0 +1,125 @@
+// Condivisione schermo: pulsante per condividere, «Guarda» sulle schede, riquadro dello stream.
+import { useEffect, useRef, useState } from 'react';
+import { Maximize, MonitorUp, MonitorX, Volume2, X } from 'lucide-react';
+import { useApp, useSettings, type StreamQuality } from '../lib/store';
+import { applyAllVolumes, canShareScreen, screenTrack, startSharing, STREAM_QUALITY, stopSharing, stopWatching } from '../lib/voice';
+import { useName } from '../lib/names';
+
+/** pulsante nella barra della voce */
+export function ShareButton() {
+  const conn = useApp((s) => s.conn);
+  const sharing = useApp((s) => s.sharing);
+  const me = useApp((s) => s.me);
+  const watchers = useApp((s) => s.participants.find((p) => p.isLocal)?.watchers.length ?? 0);
+  const quality = useSettings((s) => s.settings.streamQuality);
+  const patch = useSettings((s) => s.patch);
+  const [open, setOpen] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  if (conn !== 'connected' || !me || !canShareScreen()) return null;
+
+  if (sharing) {
+    return (
+      <div className="share-live">
+        <span className="live-dot" />
+        <span className="small grow">
+          In diretta · {watchers === 0 ? 'nessuno guarda (il PC non codifica)' : watchers === 1 ? '1 guarda' : `${watchers} guardano`}
+        </span>
+        <button className="icon danger" title="Smetti di condividere" onClick={() => void stopSharing()}>
+          <MonitorX size={18} />
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="share-wrap">
+      <button className="share-btn" onClick={() => setOpen((o) => !o)}>
+        <MonitorUp size={16} /> Condividi schermo
+      </button>
+      {open && (
+        <div className="share-pop">
+          <div className="small dim">Qualità</div>
+          {(Object.keys(STREAM_QUALITY) as StreamQuality[]).map((k) => (
+            <label key={k} className="radio">
+              <input type="radio" checked={quality === k} onChange={() => patch({ streamQuality: k })} />
+              {STREAM_QUALITY[k].label}
+            </label>
+          ))}
+          <p className="dim small">
+            Parte solo quando qualcuno clicca «Guarda». Per l'audio del gioco scegli «Schermo intero» e spunta «Condividi audio
+            di sistema».
+          </p>
+          <button
+            className="primary"
+            onClick={() => {
+              setErr(null);
+              startSharing()
+                .then(() => setOpen(false))
+                .catch((e: unknown) => {
+                  const n = (e as { name?: string })?.name;
+                  setErr(n === 'NotAllowedError' ? 'Condivisione annullata.' : 'Non sono riuscito a condividere lo schermo.');
+                });
+            }}
+          >
+            Scegli cosa condividere
+          </button>
+          {err && <p className="error small">{err}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** riquadro grande con lo schermo di chi sto guardando */
+export function StreamStage() {
+  const watching = useApp((s) => s.watching);
+  // si ridisegna quando cambiano i partecipanti (es. la traccia arriva)
+  const p = useApp((s) => s.participants.find((x) => x.id === watching));
+  const name = useName(watching ?? undefined, p?.name ?? '');
+  const volume = useSettings((s) => s.settings.streamVolume);
+  const patch = useSettings((s) => s.patch);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const track = watching ? screenTrack(watching) : undefined;
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (!track || !el) return;
+    track.attach(el);
+    return () => {
+      track.detach(el);
+    };
+  }, [track]);
+
+  if (!watching || !p) return null;
+  return (
+    <section className="stage" ref={boxRef}>
+      <div className="stage-bar">
+        <span className="live-dot" />
+        <strong>{name}</strong>
+        <span className="dim small">{track ? 'in diretta' : 'collegamento allo stream…'}</span>
+        <div className="spacer" />
+        <Volume2 size={16} className="dim" />
+        <input
+          type="range"
+          min={0}
+          max={1.5}
+          step={0.05}
+          value={volume}
+          aria-label="Volume dello stream"
+          onChange={(e) => {
+            patch({ streamVolume: Number(e.target.value) });
+            applyAllVolumes();
+          }}
+        />
+        <button className="icon" title="Schermo intero" onClick={() => void boxRef.current?.requestFullscreen().catch(() => {})}>
+          <Maximize size={16} />
+        </button>
+        <button className="icon" title="Smetti di guardare" onClick={() => void stopWatching()}>
+          <X size={16} />
+        </button>
+      </div>
+      <video ref={videoRef} autoPlay playsInline muted onDoubleClick={() => void boxRef.current?.requestFullscreen().catch(() => {})} />
+    </section>
+  );
+}

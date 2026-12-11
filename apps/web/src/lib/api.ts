@@ -1,0 +1,118 @@
+import type {
+  AdminInvite,
+  AdminUser,
+  Channel,
+  CreatedInvite,
+  InviteInfo,
+  Me,
+  PasskeyInfo,
+  PublicUser,
+  Sound,
+  TokenResponse,
+} from '@brusio/shared';
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    public userMessage?: string,
+    public retryAfterMs?: number,
+  ) {
+    super(userMessage ?? code);
+  }
+  /** per 409 gia_connesso: canale in cui sono collegato dall'altro dispositivo */
+  channelId?: string;
+}
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    credentials: 'same-origin',
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) {
+    const j = (await res.json().catch(() => ({}))) as { error?: string; message?: string; retryAfterMs?: number; channelId?: string };
+    const e = new ApiError(res.status, j.error ?? `http_${res.status}`, j.message, j.retryAfterMs);
+    e.channelId = j.channelId;
+    throw e;
+  }
+  return (await res.json()) as T;
+}
+
+type Json = Record<string, unknown>;
+
+export const api = {
+  // passkey e inviti (fase 4)
+  invite: (token: string) => call<InviteInfo>('GET', `/api/invites/${encodeURIComponent(token)}`),
+  inviteOptions: (token: string, displayName: string) =>
+    call<{ flowId: string; options: Json }>('POST', `/api/invites/${encodeURIComponent(token)}/passkey/options`, { displayName }),
+  inviteVerify: (token: string, flowId: string, response: unknown) =>
+    call<Me>('POST', `/api/invites/${encodeURIComponent(token)}/passkey/verify`, { flowId, response }),
+  inviteAccept: (token: string, displayName: string) =>
+    call<Me>('POST', `/api/invites/${encodeURIComponent(token)}/accept`, { displayName }),
+  loginOptions: () => call<{ flowId: string; options: Json }>('POST', '/api/auth/passkey/options'),
+  loginVerify: (flowId: string, response: unknown) => call<Me>('POST', '/api/auth/passkey/verify', { flowId, response }),
+  myPasskeys: () => call<PasskeyInfo[]>('GET', '/api/me/passkeys'),
+  addPasskeyOptions: () => call<{ flowId: string; options: Json }>('POST', '/api/me/passkeys/options'),
+  addPasskeyVerify: (flowId: string, response: unknown) => call<{ ok: true }>('POST', '/api/me/passkeys/verify', { flowId, response }),
+  deletePasskey: (id: string) => call<{ ok: true }>('DELETE', `/api/me/passkeys/${encodeURIComponent(id)}`),
+  nicknames: () => call<Record<string, string>>('GET', '/api/me/nicknames'),
+  setNickname: (userId: string, nickname: string) =>
+    call<{ ok: true; nickname: string | null }>('PUT', `/api/me/nicknames/${encodeURIComponent(userId)}`, { nickname }),
+  setProfile: (displayName: string) => call<Me>('PUT', '/api/me/profile', { displayName }),
+  // admin
+  adminInvites: () => call<AdminInvite[]>('GET', '/api/admin/invites'),
+  adminCreateInvite: (kind: 'personale' | 'gruppo', hours: number, maxUses: number, note: string) =>
+    call<CreatedInvite>('POST', '/api/admin/invites', { kind, hours, maxUses, note }),
+  adminRevokeInvite: (id: string) => call<{ ok: true }>('DELETE', `/api/admin/invites/${id}`),
+  adminUsers: () => call<AdminUser[]>('GET', '/api/admin/users'),
+  adminUserCode: (id: string) => call<{ code: string }>('POST', `/api/admin/users/${id}/code`),
+  adminUpdateUser: (id: string, patch: { role?: 'admin' | 'member'; disabled?: boolean; displayName?: string }) =>
+    call<{ ok: true }>('PUT', `/api/admin/users/${id}`, patch),
+  adminCreateChannel: (name: string) => call<Channel[]>('POST', '/api/admin/channels', { name }),
+  adminUpdateChannel: (id: string, patch: { name?: string; move?: 'up' | 'down' }) =>
+    call<Channel[]>('PUT', `/api/admin/channels/${id}`, patch),
+  adminDeleteChannel: (id: string) => call<Channel[]>('DELETE', `/api/admin/channels/${id}`),
+
+  me: () => call<Me>('GET', '/api/me'),
+  loginWithCode: (code: string) => call<Me>('POST', '/api/auth/code', { code }),
+  logout: () => call<{ ok: true }>('POST', '/api/auth/logout'),
+  channels: () => call<Channel[]>('GET', '/api/channels'),
+  token: (channelId: string, deviceId: string, takeover = false) =>
+    call<TokenResponse>('POST', `/api/channels/${encodeURIComponent(channelId)}/token`, { deviceId, takeover }),
+  sounds: () => call<Sound[]>('GET', '/api/sounds'),
+  users: () => call<PublicUser[]>('GET', '/api/users'),
+  deleteSound: (id: string) => call<{ ok: true }>('DELETE', `/api/sounds/${encodeURIComponent(id)}`),
+  setMySounds: (p: { entrySoundId?: string | null; exitSoundId?: string | null }) => call<{ ok: true }>('PUT', '/api/me/sounds', p),
+  play: (channelId: string, soundId: string) =>
+    call<{ ok: true; cooldownMs: number }>('POST', `/api/channels/${encodeURIComponent(channelId)}/play`, { soundId }),
+  async uploadAvatar(image: Blob): Promise<{ avatar: string }> {
+    const res = await fetch('/api/me/avatar', {
+      method: 'PUT',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': image.type || 'image/png' },
+      body: image,
+    });
+    if (!res.ok) {
+      const j = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+      throw new ApiError(res.status, j.error ?? `http_${res.status}`, j.message ?? (res.status === 413 ? 'Immagine troppo grande (max 8 MB)' : undefined));
+    }
+    return (await res.json()) as { avatar: string };
+  },
+  deleteAvatar: () => call<{ ok: true }>('DELETE', '/api/me/avatar'),
+  async uploadSound(file: File, name: string, emoji: string): Promise<Sound> {
+    const q = new URLSearchParams({ name, emoji });
+    const res = await fetch(`/api/sounds?${q}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': file.type && /^(audio|video)\//.test(file.type) ? file.type : 'application/octet-stream' },
+      body: file,
+    });
+    if (!res.ok) {
+      const j = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+      throw new ApiError(res.status, j.error ?? `http_${res.status}`, j.message ?? (res.status === 413 ? 'File troppo grande (max 1 MB)' : undefined));
+    }
+    return (await res.json()) as Sound;
+  },
+};
