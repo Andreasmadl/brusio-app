@@ -1,26 +1,60 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp, Plus, Search, Trash2, Volume1, X } from 'lucide-react';
+import { Pencil, Play, Plus, Search, Trash2, Volume1, X } from 'lucide-react';
 import { LIMITS, type Sound } from '@brusio/shared';
 import { api, ApiError } from '../lib/api';
 import { MIN_SOUND_VOLUME, playFile, soundVolume } from '../lib/sounds';
 import { useApp, useSettings } from '../lib/store';
 
+/** icona dei preferiti: falce e martello (al posto della stellina) */
+export const FavIcon = ({ on = true, size = 16 }: { on?: boolean; size?: number }) => (
+  <img src="/preferiti.png" alt="" width={size} height={size} className={`fav-icon ${on ? 'on' : ''}`} draggable={false} />
+);
+
+/** Soundboard a comparsa (come su Discord): preferiti in alto, poi tutti; ▶ per ascoltare solo tu. */
 export function Soundboard() {
+  const open = useApp((s) => s.soundboardOpen);
+  const set = useApp((s) => s.set);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => {
+      const t = e.target as HTMLElement;
+      if (ref.current?.contains(t) || t.closest('.vp-buttons') || t.closest('.modal-backdrop')) return;
+      set({ soundboardOpen: false });
+    };
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && set({ soundboardOpen: false });
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', key);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', key);
+    };
+  }, [open, set]);
+  if (!open) return null;
+  return (
+    <div ref={ref} className="sb-pop" role="dialog" aria-label="Soundboard">
+      <SoundboardBody />
+    </div>
+  );
+}
+
+function SoundboardBody() {
   const sounds = useApp((s) => s.sounds);
   const channelId = useApp((s) => s.channelId);
+  const channel = useApp((s) => s.channels.find((c) => c.id === s.channelId));
   const connected = useApp((s) => s.conn === 'connected');
   const me = useApp((s) => s.me)!;
   const last = useApp((s) => s.lastSound);
   const vol = useSettings((s) => s.settings.soundboardVolume);
-  const collapsed = useSettings((s) => s.settings.soundboardCollapsed ?? false);
+  const favs = useSettings((s) => s.settings.favoriteSounds);
   const patch = useSettings((s) => s.patch);
   const [cooldownUntil, setCooldownUntil] = useState(0);
   const [, tick] = useState(0);
   const [err, setErr] = useState<string | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
-  const [confirmDel, setConfirmDel] = useState<string | null>(null);
   const [q, setQ] = useState('');
   const minVol = me.perms.muteOthers ? 0 : MIN_SOUND_VOLUME;
+  const canPlay = !!channel?.perms.play;
 
   const cooling = cooldownUntil > Date.now();
   useEffect(() => {
@@ -44,6 +78,7 @@ export function Soundboard() {
       .filter((s) => !needle || s.name.toLowerCase().includes(needle) || (s.ownerName ?? '').toLowerCase().includes(needle))
       .sort((a, b) => a.name.localeCompare(b.name, 'it', { sensitivity: 'base' }));
   }, [sounds, q]);
+  const favList = list.filter((s) => favs.includes(s.id));
 
   async function play(s: Sound) {
     if (!channelId || cooling) return;
@@ -56,97 +91,171 @@ export function Soundboard() {
       else setErr(e instanceof ApiError ? (e.userMessage ?? 'Non riuscito') : 'Non riuscito');
     }
   }
+  const toggleFav = (id: string) => patch({ favoriteSounds: favs.includes(id) ? favs.filter((x) => x !== id) : [...favs, id] });
 
-  async function del(s: Sound) {
-    if (confirmDel !== s.id) return setConfirmDel(s.id);
-    setConfirmDel(null);
-    await api.deleteSound(s.id).catch((e: ApiError) => setErr(e.userMessage ?? 'Eliminazione non riuscita'));
-  }
+  const grid = (items: Sound[]) => (
+    <div className={`sb-grid ${cooling ? 'cooling' : ''}`}>
+      {items.map((s) => {
+        const isPlaying = playing === s.id;
+        const fav = favs.includes(s.id);
+        return (
+          <div key={s.id} className={`sb-item ${isPlaying ? 'playing' : ''}`}>
+            <button
+              className="sb-btn"
+              disabled={!connected || cooling || !canPlay}
+              onClick={() => void play(s)}
+              title={`${s.name} · caricato da ${s.ownerName} · ${(s.durationMs / 1000).toFixed(1)} s${isPlaying && last ? ` · fatto partire da ${last.by}` : ''}`}
+            >
+              <span className="sb-emoji">{s.emoji ?? '🔊'}</span>
+              <span className="sb-name">{s.name}</span>
+            </button>
+            <div className="sb-tools">
+              <button className="sb-tool" title="Ascolta solo tu" onClick={() => void playFile(s.file, soundVolume())}>
+                <Play size={12} />
+              </button>
+              <button className={`sb-tool fav ${fav ? 'on' : ''}`} title={fav ? 'Togli dai preferiti' : 'Aggiungi ai preferiti'} onClick={() => toggleFav(s.id)}>
+                <FavIcon on={fav} size={14} />
+              </button>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
 
   return (
-    <section className={`soundboard ${collapsed ? 'collapsed' : ''}`}>
+    <>
       <header className="sb-head">
-        <button className="sb-title" onClick={() => patch({ soundboardCollapsed: !collapsed })} title={collapsed ? 'Apri la soundboard' : 'Chiudi la soundboard'}>
-          {collapsed ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-          <h3>Soundboard</h3>
-          <span className="sb-count">{sounds.length}</span>
-        </button>
-        {!collapsed && sounds.length > 8 && (
-          <label className="sb-search">
-            <Search size={14} className="dim" />
-            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Cerca…" aria-label="Cerca un suono" />
-            {q && (
-              <button className="icon" onClick={() => setQ('')} aria-label="Pulisci">
-                <X size={12} />
-              </button>
-            )}
-          </label>
-        )}
-        <div className="spacer" />
+        <label className="sb-search">
+          <Search size={14} className="dim" />
+          <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Cerca un suono…" aria-label="Cerca un suono" />
+          {q && (
+            <button className="icon" onClick={() => setQ('')} aria-label="Pulisci">
+              <X size={12} />
+            </button>
+          )}
+        </label>
         <div className="sb-vol" title="Volume dei suoni (solo per te)">
           <Volume1 size={16} className="dim" />
-          <input
-            type="range"
-            min={minVol}
-            max={1.5}
-            step={0.05}
-            value={Math.max(vol, minVol)}
-            onChange={(e) => patch({ soundboardVolume: Number(e.target.value) })}
-          />
+          <input type="range" min={minVol} max={1.5} step={0.05} value={Math.max(vol, minVol)} onChange={(e) => patch({ soundboardVolume: Number(e.target.value) })} />
           <span className="dim small sb-pct">{Math.round(Math.max(vol, minVol) * 100)}%</span>
         </div>
         {me.perms.upload && (
-          <button className="sb-add" onClick={() => setUploadOpen(true)}>
-            <Plus size={16} /> Carica
+          <button className="icon" onClick={() => setUploadOpen(true)} title="Carica un suono">
+            <Plus size={18} />
           </button>
         )}
       </header>
-      {!collapsed && (
-        <>
-          {err && <p className="error small">{err}</p>}
-          {!me.perms.play && <p className="dim small sb-hint">Il tuo gruppo può solo ascoltare i suoni.</p>}
-          {me.perms.play && !connected && sounds.length > 0 && <p className="dim small sb-hint">Entra in un canale per far partire i suoni.</p>}
-          {sounds.length === 0 ? (
-            <p className="dim small">Ancora nessun suono{me.perms.upload ? `: caricane uno (massimo ${LIMITS.boardMaxMs / 1000} s)` : ''}.</p>
-          ) : list.length === 0 ? (
-            <p className="dim small">Nessun suono con «{q}».</p>
-          ) : (
-            <div className={`sb-grid ${cooling ? 'cooling' : ''}`}>
-              {list.map((s) => {
-                const canDelete = s.ownerId === me.id || me.perms.deleteAny;
-                const isPlaying = playing === s.id;
-                return (
-                  <div key={s.id} className={`sb-item ${isPlaying ? 'playing' : ''}`}>
-                    <button
-                      className="sb-btn"
-                      disabled={!connected || cooling || !me.perms.play}
-                      onClick={() => void play(s)}
-                      title={`${s.name} · caricato da ${s.ownerName} · ${(s.durationMs / 1000).toFixed(1)} s${isPlaying && last ? ` · fatto partire da ${last.by}` : ''}`}
-                    >
-                      <span className="sb-emoji">{s.emoji ?? '🔊'}</span>
-                      <span className="sb-name">{s.name}</span>
-                      <span className="sb-dur">{(s.durationMs / 1000).toFixed(1)} s</span>
+      <div className="sb-scroll">
+        {err && <p className="error small">{err}</p>}
+        {!canPlay && connected && <p className="dim small sb-hint">Qui puoi solo ascoltare i suoni.</p>}
+        {!connected && <p className="dim small sb-hint">Entra in un canale per far partire i suoni. Con ▶ li ascolti solo tu.</p>}
+        {favList.length > 0 && (
+          <>
+            <h5 className="sb-sec">
+              <FavIcon size={14} /> Preferiti
+            </h5>
+            {grid(favList)}
+          </>
+        )}
+        <h5 className="sb-sec">Tutti i suoni · {list.length}</h5>
+        {sounds.length === 0 ? (
+          <p className="dim small">Ancora nessun suono{me.perms.upload ? `: caricane uno (massimo ${LIMITS.boardMaxMs / 1000} s)` : ''}.</p>
+        ) : list.length === 0 ? (
+          <p className="dim small">Nessun suono con «{q}».</p>
+        ) : (
+          grid(list)
+        )}
+      </div>
+      {cooling && <div className="sb-cooldown" style={{ animationDuration: `${cooldownUntil - Date.now()}ms` }} key={cooldownUntil} />}
+      {uploadOpen && <UploadDialog onClose={() => setUploadOpen(false)} />}
+    </>
+  );
+}
+
+/** gestione dei suoni (impostazioni → Soundboard): rinomina, cambia emoji, elimina. Solo chi gestisce i suoni. */
+export function SoundsAdmin() {
+  const sounds = useApp((s) => s.sounds);
+  const me = useApp((s) => s.me)!;
+  const [q, setQ] = useState('');
+  const [edit, setEdit] = useState<{ id: string; name: string; emoji: string } | null>(null);
+  const [confirmDel, setConfirmDel] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const list = [...sounds]
+    .filter((s) => !q.trim() || s.name.toLowerCase().includes(q.trim().toLowerCase()))
+    .sort((a, b) => a.name.localeCompare(b.name, 'it', { sensitivity: 'base' }));
+  const fail = (e: unknown) => setErr(e instanceof ApiError ? (e.userMessage ?? 'Non riuscito') : 'Non riuscito');
+  const save = () => {
+    if (!edit) return;
+    setErr(null);
+    api.updateSound(edit.id, { name: edit.name, emoji: edit.emoji || null }).then(() => setEdit(null)).catch(fail);
+  };
+  return (
+    <div className="settings">
+      <h2>Soundboard</h2>
+      <p className="dim small">
+        {sounds.length} suoni. Modificarli o eliminarli può solo chi ha il permesso «Gestire i suoni» (di solito admin e moderatori).
+      </p>
+      <div className="row">
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Cerca…" />
+        {me.perms.upload && (
+          <button className="primary" onClick={() => setUploadOpen(true)}>
+            <Plus size={16} /> Carica
+          </button>
+        )}
+      </div>
+      {err && <p className="error small">{err}</p>}
+      <ul className="list">
+        {list.map((s) => (
+          <li key={s.id}>
+            {edit?.id === s.id ? (
+              <>
+                <input className="emoji-in" value={edit.emoji} maxLength={4} onChange={(e) => setEdit({ ...edit, emoji: e.target.value })} aria-label="Emoji" />
+                <input className="grow" autoFocus value={edit.name} maxLength={32} onChange={(e) => setEdit({ ...edit, name: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && save()} />
+                <button className="primary" onClick={save}>
+                  Salva
+                </button>
+                <button onClick={() => setEdit(null)}>Annulla</button>
+              </>
+            ) : (
+              <>
+                <span className="sb-emoji small-emoji">{s.emoji ?? '🔊'}</span>
+                <span className="grow">
+                  {s.name}
+                  <span className="dim small block">
+                    {s.ownerName} · {(s.durationMs / 1000).toFixed(1)} s
+                  </span>
+                </span>
+                <button className="icon" title="Ascolta" onClick={() => void playFile(s.file, soundVolume())}>
+                  <Play size={16} />
+                </button>
+                {me.perms.deleteAny && (
+                  <>
+                    <button className="icon" title="Modifica" onClick={() => setEdit({ id: s.id, name: s.name, emoji: s.emoji ?? '' })}>
+                      <Pencil size={16} />
                     </button>
-                    {canDelete && (
-                      <button
-                        className={`sb-del ${confirmDel === s.id ? 'confirm' : ''}`}
-                        onClick={() => void del(s)}
-                        onMouseLeave={() => confirmDel === s.id && setConfirmDel(null)}
-                        title={confirmDel === s.id ? 'Clicca di nuovo per eliminare' : 'Elimina'}
-                      >
-                        {confirmDel === s.id ? 'Elimina?' : <Trash2 size={12} />}
+                    {confirmDel === s.id ? (
+                      <>
+                        <button className="danger" onClick={() => void api.deleteSound(s.id).catch(fail).finally(() => setConfirmDel(null))}>
+                          Elimina
+                        </button>
+                        <button onClick={() => setConfirmDel(null)}>No</button>
+                      </>
+                    ) : (
+                      <button className="icon" title="Elimina" onClick={() => setConfirmDel(s.id)}>
+                        <Trash2 size={16} />
                       </button>
                     )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-          {cooling && <div className="sb-cooldown" style={{ animationDuration: `${cooldownUntil - Date.now()}ms` }} key={cooldownUntil} />}
-        </>
-      )}
+                  </>
+                )}
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
       {uploadOpen && <UploadDialog onClose={() => setUploadOpen(false)} />}
-    </section>
+    </div>
   );
 }
 

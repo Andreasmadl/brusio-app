@@ -9,7 +9,7 @@ const buffers = new Map<string, Promise<AudioBuffer | null>>();
 let ctx: AudioContext | null = null;
 let ctxSink = 'default';
 
-function audio(): AudioContext {
+export function audio(): AudioContext {
   if (!ctx) ctx = new AudioContext({ latencyHint: 'interactive' });
   const want = useSettings.getState().settings.outputDeviceId || 'default';
   const c = ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };

@@ -1,15 +1,14 @@
-import { useEffect, useState } from 'react';
-import { HeadphoneOff, MicOff, ShieldBan, Signal, SignalLow, SignalZero, Volume2 } from 'lucide-react';
-import { canModerate, GROUP_LABEL } from '@brusio/shared';
-import { api, ApiError } from '../lib/api';
+import { useEffect, useRef, useState } from 'react';
+import { Headphones, HeadphoneOff, Mic, MicOff, PhoneOff, ShieldBan, Users, Volume2, Monitor, MonitorOff, Video, VideoOff, Music2 } from 'lucide-react';
 import { useApp, useSettings, type VoiceParticipant } from '../lib/store';
-import { applyAllVolumes, join, stopWatching, watch } from '../lib/voice';
+import { cameraTrack, canShareScreen, join, leave, setCamera, setDeafened, setMuted, startSharing, stopSharing, stopWatching, watch } from '../lib/voice';
 import { StreamStage } from './Stream';
 import { Avatar } from './Avatar';
 import { Name } from './Name';
-import { NicknameField } from './NicknameField';
 import { useName } from '../lib/names';
+import { useNameColor } from '../lib/roles';
 import { Soundboard } from './Soundboard';
+import { MemberList } from './MemberList';
 
 export function ChannelView() {
   const channelId = useApp((s) => s.channelId);
@@ -17,41 +16,61 @@ export function ChannelView() {
   const participants = useApp((s) => s.participants);
   const conn = useApp((s) => s.conn);
   const notice = useApp((s) => s.notice);
+  const listOpen = useSettings((s) => s.settings.memberListOpen);
+  const patch = useSettings((s) => s.patch);
   const channel = channels.find((c) => c.id === channelId);
 
-  if (!channel) {
-    return (
-      <main className="main empty">
-        <WelcomeLogo />
-        {notice && <p className="notice">{notice}</p>}
-        <p className="dim">Scegli un canale a sinistra per entrare.</p>
-        {channels[0] && (
-          <button className="primary" onClick={() => void join(channels[0]!.id)}>
-            Entra in «{channels[0].name}»
-          </button>
-        )}
-      </main>
-    );
-  }
+  const header = (
+    <header className="main-header">
+      {channel ? (
+        <>
+          {channel.icon ? <img className="ch-icon" src={`/avatars/${channel.icon}`} alt="" width={24} height={24} /> : <Volume2 size={22} className="dim" />}
+          <h2>{channel.name}</h2>
+          {channel.status && <span className="hdr-status">{channel.status}</span>}
+        </>
+      ) : (
+        <h2>Benvenuto</h2>
+      )}
+      <div className="spacer" />
+      <SoundToast />
+      <button className={`icon hdr-btn ${listOpen ? 'on' : ''}`} title={listOpen ? 'Nascondi l’elenco dei membri' : 'Mostra l’elenco dei membri'} onClick={() => patch({ memberListOpen: !listOpen })}>
+        <Users size={20} />
+      </button>
+    </header>
+  );
 
   return (
-    <main className="main">
-      <header className="main-header">
-        {channel.icon ? <img className="ch-icon big" src={`/avatars/${channel.icon}`} alt="" width={28} height={28} /> : <Volume2 size={20} />}
-        <h2>{channel.name}</h2>
-        <span className="dim small">{conn === 'connected' ? `${participants.length} presenti` : 'connessione…'}</span>
-        <div className="spacer" />
-        <SoundToast />
-      </header>
-      {notice && <ChannelNotice text={notice} />}
-      <StreamStage />
-      <section className="grid">
-        {participants.map((p) => (
-          <Card key={p.id} p={p} />
-        ))}
-      </section>
-      <Soundboard />
-    </main>
+    <div className="main-wrap">
+      {header}
+      <div className="main-body">
+        {!channel ? (
+          <main className="main empty">
+            <WelcomeLogo />
+            {notice && <p className="notice">{notice}</p>}
+            <p className="dim">Scegli un canale vocale a sinistra per entrare.</p>
+            {channels.find((c) => c.perms.join) && (
+              <button className="primary" onClick={() => void join(channels.find((c) => c.perms.join)!.id)}>
+                Entra in «{channels.find((c) => c.perms.join)!.name}»
+              </button>
+            )}
+          </main>
+        ) : (
+          <main className="main call">
+            {notice && <ChannelNotice text={notice} />}
+            <StreamStage />
+            <section className={`grid n${Math.min(participants.length, 9)}`}>
+              {conn !== 'connected' && participants.length === 0 && <p className="dim">Connessione…</p>}
+              {participants.map((p) => (
+                <Tile key={p.id} p={p} />
+              ))}
+            </section>
+            <CallBar />
+            <Soundboard />
+          </main>
+        )}
+        {listOpen && <MemberList />}
+      </div>
+    </div>
   );
 }
 
@@ -71,30 +90,35 @@ function SoundToast() {
   );
 }
 
-function QualityIcon({ q }: { q: string }) {
-  if (q === 'excellent' || q === 'good') return <Signal size={14} className={q === 'excellent' ? 'ok' : 'warn'} />;
-  if (q === 'poor') return <SignalLow size={14} className="bad" />;
-  if (q === 'lost') return <SignalZero size={14} className="bad" />;
-  return null;
-}
-
-function Card({ p }: { p: VoiceParticipant }) {
-  const vol = useSettings((s) => s.settings.userVolumes[p.id] ?? 1);
-  const setUserVolume = useSettings((s) => s.setUserVolume);
-  const [open, setOpen] = useState(false);
+/** riquadro di una persona: webcam o avatar, nome in basso, anello verde quando parla */
+function Tile({ p }: { p: VoiceParticipant }) {
   const shown = useName(p.id, p.name);
+  const color = useNameColor(p.id);
   const watching = useApp((s) => s.watching);
-  const canWatch = useApp((s) => !!s.me?.perms.watch);
-  const role = useApp((s) => s.users.find((u) => u.id === p.id)?.role);
+  const canWatch = useApp((s) => !!s.channels.find((c) => c.id === s.channelId)?.perms.watch);
+  const tick = useApp((s) => s.videoTick);
+  const vidRef = useRef<HTMLVideoElement>(null);
+  const mutedLocal = useSettings((s) => s.settings.mutedUsers.includes(p.id));
+  const vol = useSettings((s) => s.settings.userVolumes[p.id] ?? 1);
+  useEffect(() => {
+    const t = p.camera ? cameraTrack(p.id) : undefined;
+    const el = vidRef.current;
+    if (!t || !el) return;
+    t.attach(el);
+    return () => void t.detach(el);
+  }, [p.camera, p.id, tick]);
 
   return (
-    <div className={`card ${p.speaking ? 'speaking' : ''}`} onClick={() => !p.isLocal && setOpen((o) => !o)}>
-      <Avatar name={shown} userId={p.id} size={72} speaking={p.speaking} />
-      <div className="card-name">
-        <Name userId={p.id} fallback={p.name} />
-        {p.isLocal && <span className="dim small"> (tu)</span>}
-      </div>
-      {role && role !== 'amici' && <span className={`group-pill g-${role}`}>{GROUP_LABEL[role]}</span>}
+    <div
+      className={`tile ${p.speaking ? 'speaking' : ''} ${p.camera ? 'has-video' : ''}`}
+      onClick={(e) => useApp.getState().set({ profile: { userId: p.id, x: e.clientX + 10, y: e.clientY - 60 }, menu: null })}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        useApp.getState().set({ menu: { kind: 'user', userId: p.id, x: e.clientX, y: e.clientY }, profile: null });
+      }}
+      style={{ ['--tile-bg' as string]: color ? `${color}22` : undefined }}
+    >
+      {p.camera ? <video ref={vidRef} autoPlay playsInline muted className={p.isLocal ? 'mirror' : ''} /> : <Avatar name={shown} userId={p.id} size={88} speaking={p.speaking} />}
       {p.streaming && !p.isLocal && canWatch && (
         <button
           className={`watch-btn ${watching === p.id ? 'on' : ''}`}
@@ -103,56 +127,79 @@ function Card({ p }: { p: VoiceParticipant }) {
             void (watching === p.id ? stopWatching() : watch(p.id));
           }}
         >
-          {watching === p.id ? 'Smetti di guardare' : '📺 Guarda'}
+          {watching === p.id ? 'Smetti di guardare' : '📺 Guarda la diretta'}
         </button>
       )}
-      {p.streaming && p.isLocal && <span className="live-pill">IN DIRETTA</span>}
-      <div className="card-icons">
-        {p.silenced ? (
-          <span title="Silenziato da un moderatore">
-            <ShieldBan size={16} className="bad" />
+      <div className="tile-name">
+        {(p.silenced || p.muted || p.deafened || p.serverDeafened || mutedLocal) && (
+          <span className="tile-icons">
+            {p.silenced ? <ShieldBan size={14} /> : p.muted ? <MicOff size={14} /> : null}
+            {(p.deafened || p.serverDeafened) && <HeadphoneOff size={14} />}
+            {mutedLocal && <span title="L’hai silenziato tu">🔇</span>}
           </span>
-        ) : p.deafened ? (
-          <HeadphoneOff size={16} className="bad" />
-        ) : p.muted ? (
-          <MicOff size={16} className="bad" />
-        ) : null}
-        <QualityIcon q={p.quality} />
+        )}
+        <span className="tn-text">{shown}</span>
+        {p.isLocal && <span className="dim"> (tu)</span>}
+        {p.streaming && <span className="live-pill">LIVE</span>}
+      </div>
+      <div className="tile-info">
         {p.link && <LinkBadge link={p.link} />}
         {p.ping !== null && (
-          <span
-            className={`ping small ${p.ping > 120 ? 'bad' : p.ping > 60 ? 'warn' : 'dim'}`}
-            title="Ping verso il server (andata e ritorno). Ritardo tra due persone ≈ metà del ping di ognuno + ~40 ms di buffer."
-          >
+          <span className={`ping ${p.ping > 120 ? 'bad' : p.ping > 60 ? 'warn' : ''}`} title="Ping verso il server (andata e ritorno)">
             {p.ping} ms
           </span>
         )}
-        {!p.isLocal && vol !== 1 && <span className="dim small">{Math.round(vol * 100)}%</span>}
+        {!p.isLocal && vol !== 1 && <span>{Math.round(vol * 100)}%</span>}
       </div>
-      {open && !p.isLocal && (
-        <div className="card-volume" onClick={(e) => e.stopPropagation()}>
-          <label className="small dim">Volume di {shown}</label>
-          <input
-            type="range"
-            min={0}
-            max={2}
-            step={0.05}
-            value={vol}
-            onChange={(e) => {
-              setUserVolume(p.id, Number(e.target.value));
-              applyAllVolumes();
-            }}
-          />
-          <div className="row small">
-            <span>{Math.round(vol * 100)}%</span>
-            <button className="link" onClick={() => (setUserVolume(p.id, 1), applyAllVolumes())}>
-              ripristina
-            </button>
-          </div>
-          <NicknameField userId={p.id} realName={p.name} />
-          <ModTools p={p} />
-        </div>
+    </div>
+  );
+}
+
+/** barra dei comandi sotto i riquadri, come nelle chiamate di Discord */
+function CallBar() {
+  const muted = useApp((s) => s.muted);
+  const deafened = useApp((s) => s.deafened);
+  const canSpeak = useApp((s) => s.canSpeak);
+  const cameraOn = useApp((s) => s.cameraOn);
+  const sharing = useApp((s) => s.sharing);
+  const sbOpen = useApp((s) => s.soundboardOpen);
+  const ch = useApp((s) => s.channels.find((c) => c.id === s.channelId));
+  const conn = useApp((s) => s.conn);
+  const set = useApp((s) => s.set);
+  const [err, setErr] = useState<string | null>(null);
+  if (conn !== 'connected' || !ch) return null;
+  return (
+    <div className="call-bar">
+      {err && <span className="error small cb-err">{err}</span>}
+      <button className={`cb ${muted || !canSpeak ? 'off' : ''}`} disabled={!canSpeak} onClick={() => void setMuted(!muted)} title={muted ? 'Riattiva il microfono' : 'Silenzia il microfono'}>
+        {muted || !canSpeak ? <MicOff size={22} /> : <Mic size={22} />}
+      </button>
+      <button className={`cb ${deafened ? 'off' : ''}`} onClick={() => void setDeafened(!deafened)} title={deafened ? 'Riattiva l’audio' : 'Disattiva l’audio'}>
+        {deafened ? <HeadphoneOff size={22} /> : <Headphones size={22} />}
+      </button>
+      {ch.perms.share && (
+        <button className={`cb ${cameraOn ? 'on' : ''}`} onClick={() => (setErr(null), setCamera(!cameraOn).catch(() => setErr('Webcam non disponibile.')))} title={cameraOn ? 'Spegni la webcam' : 'Accendi la webcam'}>
+          {cameraOn ? <Video size={22} /> : <VideoOff size={22} />}
+        </button>
       )}
+      {ch.perms.share && canShareScreen() && (
+        <button
+          className={`cb ${sharing ? 'on' : ''}`}
+          onClick={() => {
+            setErr(null);
+            (sharing ? stopSharing() : startSharing()).catch((e: unknown) => (e as { name?: string })?.name !== 'NotAllowedError' && setErr('Condivisione non riuscita.'));
+          }}
+          title={sharing ? 'Interrompi la diretta' : 'Condividi lo schermo (per l’audio del gioco: «Schermo intero» + «Condividi audio»)'}
+        >
+          {sharing ? <MonitorOff size={22} /> : <Monitor size={22} />}
+        </button>
+      )}
+      <button className={`cb ${sbOpen ? 'on' : ''}`} onClick={() => set({ soundboardOpen: !sbOpen })} title="Soundboard (Ctrl+Maiusc+S)">
+        <Music2 size={22} />
+      </button>
+      <button className="cb leave" onClick={() => void leave()} title="Esci dal canale">
+        <PhoneOff size={22} />
+      </button>
     </div>
   );
 }
@@ -188,57 +235,6 @@ function LinkBadge({ link }: { link: import('../lib/p2p').LinkInfo }) {
   );
 }
 
-/** strumenti del moderatore sulla scheda: sposta in un altro canale, silenzia/riattiva, scollega */
-function ModTools({ p }: { p: VoiceParticipant }) {
-  const me = useApp((s) => s.me);
-  const channels = useApp((s) => s.channels);
-  const channelId = useApp((s) => s.channelId);
-  const role = useApp((s) => s.users.find((u) => u.id === p.id)?.role);
-  const [msg, setMsg] = useState<string | null>(null);
-  const [confirmKick, setConfirmKick] = useState(false);
-  if (!me || !me.perms.moderate || !role || !canModerate(me.role, role)) return null;
-  const others = channels.filter((c) => c.id !== channelId);
-  const run = (f: Promise<unknown>, ok: string) => {
-    setMsg(null);
-    f.then(() => setMsg(ok)).catch((e: unknown) => setMsg(e instanceof ApiError ? (e.userMessage ?? 'Non riuscito') : 'Non riuscito'));
-  };
-  return (
-    <div className="mod-tools">
-      <span className="small dim">Moderazione</span>
-      {others.length > 0 && (
-        <select
-          value=""
-          onChange={(e) => e.target.value && run(api.modMove(p.id, e.target.value), 'Spostato.')}
-          aria-label="Sposta in un altro canale"
-        >
-          <option value="">Sposta in…</option>
-          {others.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-      )}
-      <div className="row">
-        <button onClick={() => run(api.modSilence(p.id, !p.silenced), p.silenced ? 'Può di nuovo parlare.' : 'Silenziato.')}>
-          {p.silenced ? 'Riattiva microfono' : 'Silenzia'}
-        </button>
-        <button
-          className="danger"
-          onClick={() => {
-            if (!confirmKick) return setConfirmKick(true);
-            setConfirmKick(false);
-            run(api.modKick(p.id), 'Scollegato.');
-          }}
-        >
-          {confirmKick ? 'Confermi?' : 'Scollega'}
-        </button>
-      </div>
-      {msg && <span className="small dim">{msg}</span>}
-    </div>
-  );
-}
-
 /** avviso dentro il canale (es. «X ti ha spostato qui»): sparisce da solo */
 function ChannelNotice({ text }: { text: string }) {
   const set = useApp((s) => s.set);
@@ -257,8 +253,8 @@ function WelcomeLogo() {
   const group = useApp((s) => s.group);
   return (
     <>
-      <img className={group.icon ? 'group-icon big' : ''} src={group.icon ? `/avatars/${group.icon}` : '/logo.svg'} alt="" width={group.icon ? 160 : 72} height={group.icon ? 160 : 72} />
-      <h2>{group.name ?? 'Benvenuto su Brusio'}</h2>
+      <img className={group.icon ? 'group-icon big' : ''} src={group.icon ? `/avatars/${group.icon}` : '/logo.svg'} alt="" width={group.icon ? 140 : 72} height={group.icon ? 140 : 72} />
+      <h1 className="welcome-title">{group.name ?? 'Benvenuto su Brusio'}</h1>
     </>
   );
 }

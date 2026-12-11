@@ -2,11 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { DataPacket_Kind } from 'livekit-server-sdk';
-import { DATA_TOPIC, LIMITS, type DataMessage, type PublicUser, type Role, type Sound } from '@brusio/shared';
+import { DATA_TOPIC, LIMITS, type DataMessage, type PublicUser, type Sound } from '@brusio/shared';
 import { config } from '../config.js';
 import { getDb, now } from '../db/index.js';
 import { requireUser } from '../auth.js';
-import { permsOf } from '../perms.js';
+import { basePerms, channelPerms, ownerId, userRoleIds } from '../perms.js';
 import { bus } from '../bus.js';
 import { roomName, roomService } from '../livekit/index.js';
 import { convertSound, MediaError } from '../media/convert.js';
@@ -52,16 +52,16 @@ function serial<T>(fn: () => Promise<T>): Promise<T> {
 const busyUntil = new Map<string, number>();
 
 /** attesa rimasta in ms (0 = può suonare); se può, registra il suono che dura durationMs */
-function checkCooldown(userId: string, group: Role, durationMs: number): number {
+function checkCooldown(userId: string, durationMs: number): number {
   const t = now();
   const until = busyUntil.get(userId) ?? 0;
   if (until > t) return until - t;
-  busyUntil.set(userId, t + cooldownFor(group, durationMs));
+  busyUntil.set(userId, t + cooldownFor(userId, durationMs));
   return 0;
 }
 /** attesa del gruppo (0 = si spamma a volontà); se c'è, dura almeno quanto il suono */
-const cooldownFor = (group: Role, durationMs: number) => {
-  const sec = permsOf(group).cooldownSec;
+const cooldownFor = (userId: string, durationMs: number) => {
+  const sec = basePerms(userId).cooldownSec;
   return sec > 0 ? Math.max(sec * 1000, durationMs) : 0;
 };
 
@@ -100,8 +100,8 @@ export async function soundRoutes(app: FastifyInstance) {
     { preHandler: requireUser, bodyLimit: LIMITS.uploadMaxBytes, config: { rateLimit: { max: 20, timeWindow: '10 minutes' } } },
     async (req, reply) => {
       const me = req.user!;
-      const p = permsOf(me.role);
-      if (!p.upload) return reply.code(403).send({ error: 'non_permesso', message: 'Il tuo gruppo non può caricare suoni.' });
+      const p = basePerms(me.id);
+      if (!p.upload) return reply.code(403).send({ error: 'non_permesso', message: 'Non hai il permesso di caricare suoni.' });
       const name = cleanName(req.query.name);
       if (!name) return reply.code(400).send({ error: 'nome_mancante', message: 'Dai un nome al suono' });
       const body = req.body as Buffer | undefined;
@@ -109,7 +109,7 @@ export async function soundRoutes(app: FastifyInstance) {
       const db = getDb();
       const count = (db.prepare('SELECT COUNT(*) AS n FROM sounds WHERE owner_id = ? AND deleted_at IS NULL').get(me.id) as { n: number }).n;
       if (count >= p.maxSounds)
-        return reply.code(400).send({ error: 'troppi_suoni', message: `Il tuo gruppo può avere al massimo ${p.maxSounds} suoni` });
+        return reply.code(400).send({ error: 'troppi_suoni', message: `Puoi avere al massimo ${p.maxSounds} suoni` });
 
       try {
         const c = await serial(() => convertSound(body, LIMITS.boardMaxMs));
@@ -129,11 +129,27 @@ export async function soundRoutes(app: FastifyInstance) {
     },
   );
 
-  // eliminazione: chi l'ha caricato o l'admin
+  // modifica (nome, emoji): solo chi ha «Gestire i suoni» (admin e moderatori)
+  app.put<{ Params: { id: string }; Body: { name?: string; emoji?: string | null } }>('/api/sounds/:id', { preHandler: requireUser }, async (req, reply) => {
+    const s = getSound(req.params.id);
+    if (!s) return reply.code(404).send({ error: 'non_trovato' });
+    if (!basePerms(req.user!.id).deleteAny) return reply.code(403).send({ error: 'non_permesso', message: 'Solo chi gestisce i suoni può modificarli.' });
+    const db = getDb();
+    if (req.body?.name !== undefined) {
+      const name = cleanName(req.body.name);
+      if (!name) return reply.code(400).send({ error: 'nome_mancante', message: 'Dai un nome al suono' });
+      db.prepare('UPDATE sounds SET name = ? WHERE id = ?').run(name, s.id);
+    }
+    if (req.body?.emoji !== undefined) db.prepare('UPDATE sounds SET emoji = ? WHERE id = ?').run(cleanEmoji(req.body.emoji), s.id);
+    bus.emit({ type: 'sounds' });
+    return toSound(getSound(s.id)!);
+  });
+
+  // eliminazione: solo chi ha «Gestire i suoni» (admin e moderatori)
   app.delete<{ Params: { id: string } }>('/api/sounds/:id', { preHandler: requireUser }, async (req, reply) => {
     const s = getSound(req.params.id);
     if (!s) return reply.code(404).send({ error: 'non_trovato' });
-    if (s.owner_id !== req.user!.id && !permsOf(req.user!.role).deleteAny) return reply.code(403).send({ error: 'non_permesso' });
+    if (!basePerms(req.user!.id).deleteAny) return reply.code(403).send({ error: 'non_permesso', message: 'Solo chi gestisce i suoni può eliminarli.' });
     const db = getDb();
     db.transaction(() => {
       db.prepare('UPDATE sounds SET deleted_at = ? WHERE id = ?').run(now(), s.id);
@@ -150,17 +166,38 @@ export async function soundRoutes(app: FastifyInstance) {
   app.get('/api/users', { preHandler: requireUser }, async () =>
     (
       getDb()
-        .prepare('SELECT id, display_name, grp, entry_sound_id, exit_sound_id, avatar FROM users WHERE disabled_at IS NULL ORDER BY display_name')
-        .all() as { id: string; display_name: string; grp: Role; entry_sound_id: string | null; exit_sound_id: string | null; avatar: string | null }[]
+        .prepare('SELECT * FROM users WHERE disabled_at IS NULL ORDER BY display_name COLLATE NOCASE')
+        .all() as {
+        id: string;
+        username: string;
+        display_name: string;
+        entry_sound_id: string | null;
+        exit_sound_id: string | null;
+        avatar: string | null;
+        bio: string | null;
+        pronouns: string | null;
+        banner_color: string | null;
+        custom_status: string | null;
+        custom_emoji: string | null;
+        created_at: number;
+      }[]
     ).map(
       (u): PublicUser => ({
         id: u.id,
+        username: u.username,
         displayName: u.display_name,
-        role: u.grp,
+        roles: userRoleIds(u.id),
+        isOwner: u.id === ownerId(),
         // senza il permesso il suono d'ingresso non parte (resta salvato se glielo ridanno)
-        entrySoundId: permsOf(u.grp).entrySound ? u.entry_sound_id : null,
-        exitSoundId: permsOf(u.grp).entrySound ? u.exit_sound_id : null,
+        entrySoundId: basePerms(u.id).entrySound ? u.entry_sound_id : null,
+        exitSoundId: basePerms(u.id).entrySound ? u.exit_sound_id : null,
         avatar: u.avatar ? `${u.avatar}.webp` : null,
+        bio: u.bio,
+        pronouns: u.pronouns,
+        bannerColor: u.banner_color,
+        customStatus: u.custom_status,
+        customEmoji: u.custom_emoji,
+        createdAt: u.created_at,
       }),
     ),
   );
@@ -171,8 +208,8 @@ export async function soundRoutes(app: FastifyInstance) {
     { preHandler: requireUser },
     async (req, reply) => {
       const db = getDb();
-      if (!permsOf(req.user!.role).entrySound)
-        return reply.code(403).send({ error: 'non_permesso', message: "Il tuo gruppo non può avere un suono d'ingresso." });
+      if (!basePerms(req.user!.id).entrySound)
+        return reply.code(403).send({ error: 'non_permesso', message: "Non hai il permesso di avere un suono d'ingresso." });
       for (const key of ['entrySoundId', 'exitSoundId'] as const) {
         if (!(key in (req.body ?? {}))) continue;
         const id = req.body[key] ?? null;
@@ -205,12 +242,12 @@ export async function soundRoutes(app: FastifyInstance) {
       } catch {
         return reply.code(403).send({ error: 'non_nel_canale', message: 'Entra nel canale per suonare' });
       }
-      if (!permsOf(me.role).play) return reply.code(403).send({ error: 'non_permesso', message: 'Il tuo gruppo non può usare la soundboard.' });
-      const wait = checkCooldown(me.id, me.role, s.duration_ms);
+      if (!channelPerms(me.id, req.params.id).play) return reply.code(403).send({ error: 'non_permesso', message: 'Non puoi usare la soundboard qui.' });
+      const wait = checkCooldown(me.id, s.duration_ms);
       if (wait > 0) return reply.code(429).send({ error: 'cooldown', retryAfterMs: wait });
       const msg: DataMessage = { t: 'sound', soundId: s.id, file: `${s.file_hash}.ogg`, by: me.id, byName: me.displayName, name: s.name };
       await roomService.sendData(room, new TextEncoder().encode(JSON.stringify(msg)), DataPacket_Kind.RELIABLE, { topic: DATA_TOPIC });
-      return { ok: true, cooldownMs: cooldownFor(me.role, s.duration_ms) };
+      return { ok: true, cooldownMs: cooldownFor(me.id, s.duration_ms) };
     },
   );
 }

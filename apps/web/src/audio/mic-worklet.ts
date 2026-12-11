@@ -24,6 +24,8 @@ export interface MicWorkletParams {
   holdMs: number;
   /** false = microfono sempre aperto (per il test o per chi lo preferisce) */
   gate: boolean;
+  /** guadagno automatico sulla voce: porta la voce a circa -20 dBFS (da -6 a +18 dB) */
+  autoGain: boolean;
 }
 
 export interface MicWorkletReport {
@@ -34,6 +36,8 @@ export interface MicWorkletReport {
   open: boolean;
   /** rumore di fondo stimato (dB) */
   floor: number;
+  /** guadagno automatico applicato adesso (dB) */
+  agc: number;
 }
 
 interface RnnoiseModule {
@@ -73,7 +77,7 @@ class Fifo {
 }
 
 class BrusioMicProcessor extends AudioWorkletProcessor {
-  private p: MicWorkletParams = { rnnoise: true, thresholdDb: -50, vadProb: 0.7, holdMs: 300, gate: true };
+  private p: MicWorkletParams = { rnnoise: true, thresholdDb: -50, vadProb: 0.7, holdMs: 300, gate: true, autoGain: true };
   private rnn?: RnnoiseModule;
   private st = 0;
   private inPtr = 0;
@@ -89,7 +93,11 @@ class BrusioMicProcessor extends AudioWorkletProcessor {
   private gain = 0;
   private reportEvery = 4;
   private frameCount = 0;
-  private lastReport: MicWorkletReport = { db: -100, vad: 0, open: false, floor: -70 };
+  private lastReport: MicWorkletReport = { db: -100, vad: 0, open: false, floor: -70, agc: 0 };
+  /** livello medio della voce (dB), aggiornato solo mentre si parla */
+  private speechDb = -20;
+  /** guadagno automatico attuale (lineare) */
+  private agcLin = 1;
   /** rumore di fondo: scende subito, sale piano (in ~10 s) e solo quando non c'è voce */
   private floor = -70;
   /** probabilità di voce mediata su qualche blocco: un picco isolato non apre */
@@ -159,6 +167,17 @@ class BrusioMicProcessor extends AudioWorkletProcessor {
     else if (this.holdLeft > 0) this.holdLeft--;
     const open = !this.p.gate || this.holdLeft > 0;
 
+    // guadagno automatico: misura la voce solo quando è voce vera (non rumore, non silenzio)
+    // e la porta piano verso -20 dBFS; cambia al massimo ~6 dB al secondo, quindi non «pompa»
+    let agcTarget = 1;
+    if (this.p.autoGain) {
+      if (voice && this.vadAvg > 0.8) this.speechDb += (db - this.speechDb) * 0.02;
+      const want = Math.max(-6, Math.min(18, -20 - this.speechDb));
+      agcTarget = Math.pow(10, want / 20);
+    }
+    const agcStart = this.agcLin;
+    this.agcLin += (agcTarget - this.agcLin) * 0.006;
+
     // pre-roll: la decisione presa ora vale per l'audio di PREROLL_FRAMES blocchi fa
     this.ringIdx = (this.ringIdx + 1) % this.ring.length;
     const out = this.ring[this.ringIdx]!; // il blocco più vecchio
@@ -166,13 +185,16 @@ class BrusioMicProcessor extends AudioWorkletProcessor {
     // apertura in ~2 ms, chiusura in ~30 ms: niente click
     const attack = 1 - Math.exp(-1 / (0.002 * sampleRate));
     const release = 1 - Math.exp(-1 / (0.03 * sampleRate));
+    const step = (this.agcLin - agcStart) / FRAME;
     for (let i = 0; i < FRAME; i++) {
       this.gain += (target - this.gain) * (target > this.gain ? attack : release);
-      out[i] = out[i]! * this.gain;
+      const v = out[i]! * this.gain * (agcStart + step * i);
+      // limitatore morbido: niente distorsione se uno urla con tanto guadagno
+      out[i] = v > 0.95 ? 0.95 + (v - 0.95) * 0.1 : v < -0.95 ? -0.95 + (v + 0.95) * 0.1 : v;
     }
     this.outFifo.push(out);
 
-    this.lastReport = { db, vad, open, floor: this.floor };
+    this.lastReport = { db, vad, open, floor: this.floor, agc: Math.round(20 * Math.log10(this.agcLin) * 10) / 10 };
     if (++this.frameCount % this.reportEvery === 0) this.port.postMessage(this.lastReport);
   }
 

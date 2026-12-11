@@ -1,4 +1,4 @@
-import type { AdminInvite, AdminUser, Channel, CreatedInvite, InviteInfo, Me, PasskeyInfo, PublicUser, Sound, TokenResponse, Role, Perms, PermKey, GroupInfo } from '@brusio/shared';
+import type { AdminInvite, AdminUser, Channel, ChannelOverride, CreatedInvite, InviteInfo, Me, PasskeyInfo, PublicUser, Sound, TokenResponse, Perms, GroupInfo, RoleInfo, UserStatus } from '@brusio/shared';
 
 export class ApiError extends Error {
   constructor(
@@ -59,25 +59,39 @@ export const api = {
   nicknames: () => call<Record<string, string>>('GET', '/api/me/nicknames'),
   setNickname: (userId: string, nickname: string) =>
     call<{ ok: true; nickname: string | null }>('PUT', `/api/me/nicknames/${encodeURIComponent(userId)}`, { nickname }),
-  setProfile: (displayName: string) => call<Me>('PUT', '/api/me/profile', { displayName }),
+  setProfile: (p: { displayName?: string; bio?: string | null; pronouns?: string | null; bannerColor?: string | null }) =>
+    call<Me>('PUT', '/api/me/profile', p),
+  setStatus: (p: { status?: UserStatus; customStatus?: string | null; customEmoji?: string | null }) => call<Me>('PUT', '/api/me/status', p),
+  setIdle: (idle: boolean) => call<{ ok: true }>('POST', '/api/me/idle', { idle }).catch(() => undefined),
+  roles: () => call<RoleInfo[]>('GET', '/api/roles'),
+  setChannelStatus: (channelId: string, status: string | null) => call<{ ok: true }>('PUT', `/api/channels/${channelId}/status`, { status }),
   // admin
   adminInvites: () => call<AdminInvite[]>('GET', '/api/admin/invites'),
-  adminCreateInvite: (kind: 'personale' | 'gruppo', hours: number, maxUses: number, note: string, group: Role = 'amici') =>
-    call<CreatedInvite>('POST', '/api/admin/invites', { kind, hours, maxUses, note, group }),
+  adminCreateInvite: (kind: 'personale' | 'gruppo', hours: number, maxUses: number, note: string, roleId: string | null) =>
+    call<CreatedInvite>('POST', '/api/admin/invites', { kind, hours, maxUses, note, roleId }),
   adminRevokeInvite: (id: string) => call<{ ok: true }>('DELETE', `/api/admin/invites/${id}`),
   adminUsers: () => call<AdminUser[]>('GET', '/api/admin/users'),
   adminUserCode: (id: string) => call<{ code: string }>('POST', `/api/admin/users/${id}/code`),
-  adminUpdateUser: (id: string, patch: { role?: Role; disabled?: boolean; displayName?: string }) =>
+  adminUpdateUser: (id: string, patch: { roles?: string[]; disabled?: boolean; displayName?: string }) =>
     call<{ ok: true }>('PUT', `/api/admin/users/${id}`, patch),
   adminClearPin: (id: string) => call<{ ok: true }>('DELETE', `/api/admin/users/${id}/pin`),
-  adminPerms: () => call<Record<Role, Perms>>('GET', '/api/admin/permissions'),
-  adminSetPerm: (group: Role, key: PermKey, value: boolean | number) =>
-    call<Record<Role, Perms>>('PUT', '/api/admin/permissions', { group, key, value }),
-  adminResetPerms: (group: Role) => call<Record<Role, Perms>>('POST', '/api/admin/permissions/reset', { group }),
+  adminSetUserPin: (id: string, pin: string) => call<{ ok: true }>('PUT', `/api/admin/users/${id}/pin`, { pin }),
+  adminClearPasskeys: (id: string) => call<{ ok: true; removed: number }>('DELETE', `/api/admin/users/${id}/passkeys`),
+  adminLogoutUser: (id: string) => call<{ ok: true; removed: number }>('DELETE', `/api/admin/users/${id}/sessions`),
+  adminResetUser: (id: string) => call<{ code: string }>('POST', `/api/admin/users/${id}/reset`),
+  adminSetUsername: (id: string, username: string) => call<{ ok: true }>('PUT', `/api/admin/users/${id}/username`, { username }),
+  // ruoli e permessi
+  adminCreateRole: (name: string) => call<RoleInfo[]>('POST', '/api/admin/roles', { name }),
+  adminUpdateRole: (id: string, patch: { name?: string; color?: string | null; hoist?: boolean; perms?: Partial<Perms>; move?: 'up' | 'down' }) =>
+    call<RoleInfo[]>('PUT', `/api/admin/roles/${id}`, patch),
+  adminDeleteRole: (id: string) => call<RoleInfo[]>('DELETE', `/api/admin/roles/${id}`),
+  adminOverrides: (channelId: string) => call<ChannelOverride[]>('GET', `/api/admin/channels/${channelId}/overrides`),
+  adminSetOverride: (channelId: string, o: ChannelOverride) => call<ChannelOverride[]>('PUT', `/api/admin/channels/${channelId}/overrides`, o),
   // moderazione in voce
   modMove: (userId: string, channelId: string) => call<{ ok: true }>('POST', `/api/mod/users/${userId}/move`, { channelId }),
   modKick: (userId: string) => call<{ ok: true }>('POST', `/api/mod/users/${userId}/kick`),
   modSilence: (userId: string, on: boolean) => call<{ ok: true; silenced: boolean }>('POST', `/api/mod/users/${userId}/silence`, { on }),
+  modDeafen: (userId: string, on: boolean) => call<{ ok: true; deafened: boolean }>('POST', `/api/mod/users/${userId}/deafen`, { on }),
   // PIN
   loginWithPin: (username: string, pin: string) => call<Me>('POST', '/api/auth/pin', { username, pin }),
   setPin: (pin: string) => call<Me>('PUT', '/api/me/pin', { pin }),
@@ -85,7 +99,7 @@ export const api = {
   inviteWithPin: (token: string, displayName: string, pin: string) =>
     call<Me>('POST', `/api/invites/${encodeURIComponent(token)}/pin`, { displayName, pin }),
   adminCreateChannel: (name: string) => call<Channel[]>('POST', '/api/admin/channels', { name }),
-  adminUpdateChannel: (id: string, patch: { name?: string; move?: 'up' | 'down' }) =>
+  adminUpdateChannel: (id: string, patch: { name?: string; move?: 'up' | 'down'; userLimit?: number }) =>
     call<Channel[]>('PUT', `/api/admin/channels/${id}`, patch),
   adminDeleteChannel: (id: string) => call<Channel[]>('DELETE', `/api/admin/channels/${id}`),
 
@@ -95,6 +109,7 @@ export const api = {
   channels: () => call<Channel[]>('GET', '/api/channels'),
   group: () => call<GroupInfo>('GET', '/api/group'),
   adminSetGroupName: (name: string) => call<GroupInfo>('PUT', '/api/admin/group', { name }),
+  adminSetGroup: (p: { name?: string; afkChannelId?: string | null; afkTimeoutMin?: number }) => call<GroupInfo>('PUT', '/api/admin/group', p),
   adminGroupIcon: (img: Blob) => uploadImage<GroupInfo>('/api/admin/group/icon', img),
   adminClearGroupIcon: () => call<GroupInfo>('DELETE', '/api/admin/group/icon'),
   adminChannelIcon: (id: string, img: Blob) => uploadImage<Channel[]>(`/api/admin/channels/${id}/icon`, img),
@@ -105,6 +120,7 @@ export const api = {
   sounds: () => call<Sound[]>('GET', '/api/sounds'),
   users: () => call<PublicUser[]>('GET', '/api/users'),
   deleteSound: (id: string) => call<{ ok: true }>('DELETE', `/api/sounds/${encodeURIComponent(id)}`),
+  updateSound: (id: string, p: { name?: string; emoji?: string | null }) => call<Sound>('PUT', `/api/sounds/${encodeURIComponent(id)}`, p),
   setMySounds: (p: { entrySoundId?: string | null; exitSoundId?: string | null }) => call<{ ok: true }>('PUT', '/api/me/sounds', p),
   play: (channelId: string, soundId: string) =>
     call<{ ok: true; cooldownMs: number }>('POST', `/api/channels/${encodeURIComponent(channelId)}/play`, { soundId }),

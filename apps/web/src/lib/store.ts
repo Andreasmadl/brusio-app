@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import type { Channel, Me, PresenceMap, PublicUser, Sound, GroupInfo } from '@brusio/shared';
+import type { Channel, Me, PresenceMap, PublicUser, Sound, GroupInfo, RoleInfo, ShownStatus } from '@brusio/shared';
 import { defaultMicSettings, type MicSettings } from '../audio/engine';
 
 // ── impostazioni personali (solo su questo dispositivo) ─────────────────────
@@ -22,6 +22,19 @@ export interface Settings extends MicSettings {
   streamVolume: number;
   /** qualità quando condivido il mio schermo */
   streamQuality: StreamQuality;
+  /** persone che ho silenziato io (solo per me) */
+  mutedUsers: string[];
+  /** suoni preferiti della soundboard */
+  favoriteSounds: string[];
+  /** suoni di notifica (entra/esce/muto…), come su Discord */
+  chimes: Record<string, boolean>;
+  chimeVolume: number;
+  /** chiedi conferma prima di cambiare canale vocale */
+  confirmSwitch: boolean;
+  /** elenco dei membri a destra aperto */
+  memberListOpen: boolean;
+  /** profilo del microfono: isolamento voce (tutti i filtri), studio (niente), personalizzato */
+  inputProfile: 'voce' | 'studio' | 'custom';
 }
 
 export type StreamQuality = 'fluido' | 'nitido' | 'massimo';
@@ -46,6 +59,13 @@ export const useSettings = create<SettingsState>()(
         mutedSoundboardUsers: [],
         streamVolume: 0.8,
         streamQuality: 'fluido',
+        mutedUsers: [],
+        favoriteSounds: [],
+        chimes: {},
+        chimeVolume: 0.5,
+        confirmSwitch: false,
+        memberListOpen: true,
+        inputProfile: 'voce',
       },
       patch: (p) => set((s) => ({ settings: { ...s.settings, ...p } })),
       setUserVolume: (userId, v) =>
@@ -82,7 +102,16 @@ export interface VoiceParticipant {
   link: import('./p2p').LinkInfo | null;
   /** silenziato da un moderatore */
   silenced: boolean;
+  /** audio disattivato da un moderatore */
+  serverDeafened: boolean;
+  /** webcam accesa */
+  camera: boolean;
+  /** parla con priorità */
+  priority: boolean;
 }
+
+/** menu contestuale aperto (tasto destro / clic su una persona o un canale) */
+export type MenuTarget = { kind: 'user'; userId: string; x: number; y: number } | { kind: 'channel'; channelId: string; x: number; y: number };
 
 export type ConnState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error';
 
@@ -117,6 +146,19 @@ interface AppState {
   sharing: boolean;
   /** nome e immagine del gruppo */
   group: GroupInfo;
+  roles: RoleInfo[];
+  /** chi è collegato a Brusio e con che stato */
+  online: Record<string, Exclude<ShownStatus, 'offline'>>;
+  menu: MenuTarget | null;
+  /** scheda profilo aperta */
+  profile: { userId: string; x: number; y: number } | null;
+  soundboardOpen: boolean;
+  cameraOn: boolean;
+  priorityOn: boolean;
+  /** cresce quando arriva o se ne va un video */
+  videoTick: number;
+  /** sezione delle impostazioni da aprire */
+  settingsSection?: string;
   set: (p: Partial<AppState>) => void;
 }
 
@@ -127,7 +169,15 @@ export const useApp = create<AppState>()((set) => ({
   channelId: null,
   conn: 'idle',
   participants: [],
-  group: { name: null, icon: null },
+  group: { name: null, icon: null, afkChannelId: null, afkTimeoutMin: 10 },
+  roles: [],
+  online: {},
+  menu: null,
+  profile: null,
+  soundboardOpen: false,
+  cameraOn: false,
+  priorityOn: false,
+  videoTick: 0,
   muted: false,
   deafened: false,
   canSpeak: true,

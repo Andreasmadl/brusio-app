@@ -4,6 +4,7 @@ import { createLoginCode } from './auth.js';
 import crypto from 'node:crypto';
 import { config } from './config.js';
 import { newId, sha256 } from './util.js';
+import { allRoles, invalidatePerms, ownerId } from './perms.js';
 
 const [cmd, ...args] = process.argv.slice(2);
 const db = getDb();
@@ -35,6 +36,10 @@ switch (cmd) {
       admin ? 'admin' : 'amici',
       now(),
     );
+    // ruoli: Admin con --admin, altrimenti Amici (se esistono)
+    const roleRow = allRoles().find((r) => r.name === (admin ? 'Admin' : 'Amici'));
+    if (roleRow) db.prepare('INSERT OR IGNORE INTO user_roles (user_id, role_id) VALUES (?,?)').run(id, roleRow.id);
+    invalidatePerms();
     console.log(`utente creato: ${username}\ncodice di accesso (24 h, monouso): ${createLoginCode(id)}`);
     break;
   }
@@ -52,9 +57,8 @@ switch (cmd) {
     break;
   }
   case 'invito': {
-    const admin = db.prepare("SELECT id FROM users WHERE grp = 'admin' AND disabled_at IS NULL ORDER BY created_at LIMIT 1").get() as
-      | { id: string }
-      | undefined;
+    const owner = ownerId();
+    const admin = owner ? { id: owner } : undefined;
     if (!admin) throw new Error('serve almeno un admin');
     const hours = Number(flag('ore') ?? 72);
     const uses = Number(flag('usi') ?? 1);

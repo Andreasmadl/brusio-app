@@ -1,7 +1,7 @@
 import { AccessToken, DataPacket_Kind, RoomServiceClient, TrackSource, WebhookReceiver } from 'livekit-server-sdk';
-import type { Channel, DataMessage, PresenceMap, PresenceMember, Perms } from '@brusio/shared';
-import { ATTR_DEAFENED, ATTR_DEVICE, ATTR_SILENCED, DATA_TOPIC } from '@brusio/shared';
-import { permsOf } from '../perms.js';
+import type { Channel, ChannelPerms, DataMessage, PresenceMap, PresenceMember } from '@brusio/shared';
+import { ATTR_DEAFENED, ATTR_DEVICE, ATTR_SERVER_DEAF, ATTR_SILENCED, DATA_TOPIC } from '@brusio/shared';
+import { channelPerms, isPrivate } from '../perms.js';
 import type { Me } from '@brusio/shared';
 import { config } from '../config.js';
 import { getDb } from '../db/index.js';
@@ -13,38 +13,43 @@ export const webhookReceiver = new WebhookReceiver(config.livekitKey, config.liv
 export const roomName = (channelId: string) => `ch_${channelId}`;
 const channelOf = (room: string) => (room.startsWith('ch_') ? room.slice(3) : null);
 
-/** persone silenziate da un moderatore (fino a che non le riattiva o il server riparte) */
+/** persone silenziate / con l'audio disattivato da un moderatore (valgono in tutti i canali, fino a che non le riattiva) */
 export const silenced = new Set<string>();
+export const serverDeafened = new Set<string>();
 
-/** cosa può pubblicare: voce se può parlare (e non è silenziato), schermo se può condividere */
-function sourcesFor(userId: string, p: Perms): TrackSource[] {
+/** cosa può pubblicare in quel canale: voce se può parlare (e non è silenziato), video/schermo se ha «Video» */
+function sourcesFor(userId: string, p: ChannelPerms): TrackSource[] {
   const out: TrackSource[] = [];
   if (p.speak && !silenced.has(userId)) out.push(TrackSource.MICROPHONE);
-  if (p.share) out.push(TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO);
+  if (p.share) out.push(TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO, TrackSource.CAMERA);
   return out;
 }
+const serverAttrs = (userId: string) => ({
+  [ATTR_SILENCED]: silenced.has(userId) ? '1' : '',
+  [ATTR_SERVER_DEAF]: serverDeafened.has(userId) ? '1' : '',
+});
 
 export async function makeToken(me: Me, channelId: string, deviceId: string): Promise<string> {
-  const p = permsOf(me.role);
+  const p = channelPerms(me.id, channelId);
   const at = new AccessToken(config.livekitKey, config.livekitSecret, {
     identity: me.id,
     name: me.displayName,
     ttl: '6h',
-    attributes: { [ATTR_DEVICE]: deviceId, [ATTR_SILENCED]: silenced.has(me.id) ? '1' : '' },
+    attributes: { [ATTR_DEVICE]: deviceId, ...serverAttrs(me.id) },
   });
   const sources = sourcesFor(me.id, p);
   at.addGrant({
     roomJoin: true,
     room: roomName(channelId),
     canPublish: sources.length > 0,
-    // voce + condivisione schermo (video e audio del gioco), secondo i permessi del gruppo
+    // voce + video (schermo, audio del gioco, webcam), secondo i permessi del canale
     canPublishSources: sources,
-    canSubscribe: true,
-    // i "riproduci suono" li manda solo il server: nessun client può fingere o fare spam
+    // audio disattivato da un moderatore: non riceve niente
+    canSubscribe: !serverDeafened.has(me.id),
     // dati dai client: solo la segnalazione del collegamento diretto (topic brusio.p2p);
     // i messaggi dei suoni i client li accettano SOLO dal server
     canPublishData: true,
-    // serve per l'attributo "deafened"
+    // serve per gli attributi (deafen, ping, webcam…)
     canUpdateOwnMetadata: true,
   });
   return at.toJwt();
@@ -72,18 +77,17 @@ export async function sendTo(room: string, userId: string, msg: DataMessage) {
 }
 
 /**
- * Aggiorna subito i permessi di chi è in voce (gruppo cambiato, silenziato/riattivato): togliere il microfono
+ * Aggiorna subito i permessi di chi è in voce (ruoli o canale cambiati, silenziato/riattivato): togliere il microfono
  * dai permessi lo stacca davvero, anche da un client modificato.
  */
-export async function refreshVoicePerms(userId: string, group: Me['role']) {
-  const p = permsOf(group);
-  const sources = sourcesFor(userId, p);
+export async function refreshVoicePerms(userId: string) {
   for (const s of await userSessions(userId)) {
+    const sources = sourcesFor(userId, channelPerms(userId, s.channelId));
     await roomService
       .updateParticipant(s.room, userId, {
-        attributes: { [ATTR_SILENCED]: silenced.has(userId) ? '1' : '' },
+        attributes: serverAttrs(userId),
         permission: {
-          canSubscribe: true,
+          canSubscribe: !serverDeafened.has(userId),
           canPublish: sources.length > 0,
           canPublishSources: sources,
           canPublishData: true,
@@ -91,7 +95,15 @@ export async function refreshVoicePerms(userId: string, group: Me['role']) {
         },
       })
       .catch(() => {});
+    presence.touch(s.room);
   }
+}
+
+/** aggiorna tutti quelli in voce (dopo un cambio di ruoli o di eccezioni) */
+export async function refreshAllVoicePerms() {
+  const ids = new Set<string>();
+  for (const list of Object.values(presence.snapshot)) for (const m of list) ids.add(m.userId);
+  for (const id of ids) await refreshVoicePerms(id).catch(() => {});
 }
 
 /** toglie la persona da tutte le stanze (l'altro dispositivo riceve "PARTICIPANT_REMOVED") */
@@ -102,19 +114,42 @@ export async function kickUser(userId: string) {
   }
 }
 
-export function listChannels(): Channel[] {
-  return (
-    getDb().prepare('SELECT id, name, position, icon FROM channels ORDER BY position, created_at').all() as (Omit<Channel, 'icon'> & {
-      icon: string | null;
-    })[]
-  ).map((c) => ({ ...c, icon: c.icon ? `${c.icon}.webp` : null }));
+interface ChannelRow {
+  id: string;
+  name: string;
+  position: number;
+  icon: string | null;
+  user_limit: number;
+  status: string | null;
+}
+/** i canali che questa persona vede, con i suoi permessi in ognuno */
+export function listChannels(userId: string): Channel[] {
+  return (getDb().prepare('SELECT id, name, position, icon, user_limit, status FROM channels ORDER BY position, created_at').all() as ChannelRow[])
+    .map((c) => ({
+      id: c.id,
+      name: c.name,
+      position: c.position,
+      icon: c.icon ? `${c.icon}.webp` : null,
+      userLimit: c.user_limit,
+      status: c.status,
+      perms: channelPerms(userId, c.id),
+      private: isPrivate(c.id),
+    }))
+    .filter((c) => c.perms.view);
 }
 
-/** nome e immagine del gruppo */
+const setting = (k: string) =>
+  (getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get(k) as { value: string | null } | undefined)?.value ?? null;
+
+/** nome e immagine del gruppo, canale AFK */
 export function groupInfo(): import('@brusio/shared').GroupInfo {
-  const get = (k: string) => (getDb().prepare('SELECT value FROM app_settings WHERE key = ?').get(k) as { value: string | null } | undefined)?.value ?? null;
-  const icon = get('group_icon');
-  return { name: get('group_name'), icon: icon ? `${icon}.webp` : null };
+  const icon = setting('group_icon');
+  return {
+    name: setting('group_name'),
+    icon: icon ? `${icon}.webp` : null,
+    afkChannelId: setting('afk_channel'),
+    afkTimeoutMin: Number(setting('afk_timeout') ?? 10) || 10,
+  };
 }
 
 // ── presenze ────────────────────────────────────────────────────────────────
@@ -208,6 +243,10 @@ function toMember(p: {
     displayName: p.name || p.identity,
     muted: !mic || mic.muted,
     deafened: p.attributes?.[ATTR_DEAFENED] === '1',
+    serverMuted: silenced.has(p.identity),
+    serverDeafened: serverDeafened.has(p.identity),
+    streaming: p.tracks.some((t) => t.source === TrackSource.SCREEN_SHARE),
+    camera: p.tracks.some((t) => t.source === TrackSource.CAMERA && !t.muted),
   };
 }
 

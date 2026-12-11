@@ -1,10 +1,10 @@
 import crypto from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import type { Me, Role } from '@brusio/shared';
+import type { Me, UserStatus } from '@brusio/shared';
 import { config } from './config.js';
 import { getDb, now } from './db/index.js';
 import { normalizeCode, readableCode, sha256 } from './util.js';
-import { permsOf } from './perms.js';
+import { basePerms, ownerId, topPos, userRoleIds } from './perms.js';
 
 export const SESSION_COOKIE = 'brusio_sess';
 const DAY = 86_400_000;
@@ -13,18 +13,31 @@ interface UserRow {
   id: string;
   username: string;
   display_name: string;
-  grp: Role;
   pin_hash?: string | null;
   disabled_at: number | null;
+  bio?: string | null;
+  pronouns?: string | null;
+  banner_color?: string | null;
+  status?: UserStatus;
+  custom_status?: string | null;
+  custom_emoji?: string | null;
 }
 
 export const toMe = (u: UserRow): Me => ({
   id: u.id,
   username: u.username,
   displayName: u.display_name,
-  role: u.grp,
-  perms: permsOf(u.grp),
+  roles: userRoleIds(u.id),
+  perms: basePerms(u.id),
+  isOwner: u.id === ownerId(),
+  topPosition: topPos(u.id),
   hasPin: !!u.pin_hash,
+  bio: u.bio ?? null,
+  pronouns: u.pronouns ?? null,
+  bannerColor: u.banner_color ?? null,
+  status: u.status ?? 'online',
+  customStatus: u.custom_status ?? null,
+  customEmoji: u.custom_emoji ?? null,
 });
 
 /** utente completo per id (per le risposte con «Me») */
@@ -82,7 +95,7 @@ export function sessionUser(req: FastifyRequest, reply?: FastifyReply): Me | nul
   const db = getDb();
   const row = db
     .prepare(
-      `SELECT s.id_hash, s.expires_at, s.last_seen_at, u.id, u.username, u.display_name, u.grp, u.pin_hash, u.disabled_at
+      `SELECT s.id_hash, s.expires_at, s.last_seen_at, u.*
          FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = ?`,
     )
     .get(sha256(token)) as (UserRow & { id_hash: string; expires_at: number; last_seen_at: number }) | undefined;
@@ -106,7 +119,7 @@ export async function requireUser(req: FastifyRequest, reply: FastifyReply) {
 export async function requireAdmin(req: FastifyRequest, reply: FastifyReply) {
   await requireUser(req, reply);
   if (reply.sent) return;
-  if (req.user?.role !== 'admin') return reply.code(403).send({ error: 'solo_admin' });
+  if (!req.user?.perms.admin) return reply.code(403).send({ error: 'solo_admin' });
 }
 
 declare module 'fastify' {

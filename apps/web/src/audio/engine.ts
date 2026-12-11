@@ -17,6 +17,8 @@ export interface MicSettings {
   inputGain: number;
   thresholdDb: number;
   holdMs: number;
+  /** guadagno automatico sulla voce (nel worklet) */
+  autoVoiceGain: boolean;
 }
 
 export const defaultMicSettings: MicSettings = {
@@ -30,6 +32,7 @@ export const defaultMicSettings: MicSettings = {
   inputGain: 1,
   thresholdDb: -50,
   holdMs: 300,
+  autoVoiceGain: true,
 };
 
 type LevelListener = (r: MicWorkletReport) => void;
@@ -176,6 +179,7 @@ export class MicEngine {
       thresholdDb: this.s.thresholdDb,
       holdMs: this.s.holdMs,
       gate: this.gateOn,
+      autoGain: this.s.autoVoiceGain !== false,
     };
     this.worklet?.port.postMessage(p);
   }

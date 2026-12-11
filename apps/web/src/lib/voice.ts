@@ -14,7 +14,8 @@ import {
   AudioPresets,
   ScreenSharePresets,
 } from 'livekit-client';
-import { ATTR_DEAFENED, ATTR_PING, ATTR_SILENCED, ATTR_WATCHING, DATA_TOPIC, type DataMessage } from '@brusio/shared';
+import { ATTR_CAMERA, ATTR_DEAFENED, ATTR_PING, ATTR_PRIORITY, ATTR_SERVER_DEAF, ATTR_SILENCED, ATTR_WATCHING, DATA_TOPIC, type DataMessage } from '@brusio/shared';
+import { chime } from './chimes';
 import { micEngine } from '../audio/engine';
 import { api, ApiError } from './api';
 import { onSoundMessage, playPresenceSound } from './sounds';
@@ -70,6 +71,8 @@ function wanted(pub: RemoteTrackPublication, p: RemoteParticipant) {
   // lo schermo: solo di chi sto guardando, e solo se non lo ricevo già in diretto
   if (pub.source === Track.Source.ScreenShare || pub.source === Track.Source.ScreenShareAudio)
     return app().watching === p.identity && !p2p.isStreamDirect(p.identity);
+  // webcam: sempre (è leggera), tranne con l'audio disattivato da un moderatore
+  if (pub.source === Track.Source.Camera) return true;
   return false;
 }
 
@@ -119,7 +122,23 @@ function snapshot() {
       ping: isLocal ? myPing : Number(p.attributes[ATTR_PING]) || null,
       link: isLocal ? null : p2p.linkInfo(p.identity),
       silenced: p.attributes[ATTR_SILENCED] === '1',
+      serverDeafened: p.attributes[ATTR_SERVER_DEAF] === '1',
+      camera: !!p.getTrackPublication(Track.Source.Camera) && !p.getTrackPublication(Track.Source.Camera)!.isMuted,
+      priority: p.attributes[ATTR_PRIORITY] === '1',
     });
+  }
+  // chime quando qualcuno inizia o finisce una diretta
+  const live = new Set(list.filter((x) => x.streaming && !x.isLocal).map((x) => x.id));
+  if (ready) {
+    for (const id of live) if (!wasLive.has(id)) chime('streamStart');
+    for (const id of wasLive) if (!live.has(id)) chime('streamStop');
+  }
+  wasLive = live;
+  // priorità: se qualcuno con priorità parla, gli altri si abbassano
+  const prio = list.some((x) => x.priority && x.speaking && !x.isLocal);
+  if (prio !== prioActive) {
+    prioActive = prio;
+    applyAllVolumes();
   }
   // la persona che guardavo ha smesso di condividere o è uscita
   const w = app().watching;
@@ -128,11 +147,22 @@ function snapshot() {
   app().set({ participants: list });
 }
 
+let wasLive = new Set<string>();
+let prioActive = false;
+
+/** volume della voce di una persona per me: 0 se l'ho silenziata o ho il deafen; più basso se parla qualcuno con priorità */
+function voiceVolume(id: string): number {
+  if (app().deafened || settings().mutedUsers.includes(id)) return 0;
+  const v = settings().userVolumes[id] ?? 1;
+  const pr = room?.remoteParticipants.get(id)?.attributes[ATTR_PRIORITY] === '1';
+  return prioActive && !pr ? v * 0.3 : v;
+}
+
 /** volume effettivo di una persona (0 se ho il deafen) */
 function applyVolume(p: RemoteParticipant) {
   const cap = (v: number) => (supportsSinkOnContext ? v : Math.min(v, 1));
   const deaf = app().deafened;
-  p.setVolume(cap(deaf ? 0 : (settings().userVolumes[p.identity] ?? 1)), Track.Source.Microphone);
+  p.setVolume(cap(voiceVolume(p.identity)), Track.Source.Microphone);
   p.setVolume(cap(deaf ? 0 : settings().streamVolume), Track.Source.ScreenShareAudio);
 }
 
@@ -147,7 +177,7 @@ p2p.initP2P({
   micTrack: directMic,
   myPing: () => myPing,
   theirPing: (id) => Number(room?.remoteParticipants.get(id)?.attributes[ATTR_PING]) || null,
-  volume: (id) => (app().deafened ? 0 : (settings().userVolumes[id] ?? 1)),
+  volume: (id) => voiceVolume(id),
   outputDevice: () => settings().outputDeviceId || 'default',
   changed: () => {
     const w = app().watching;
@@ -172,9 +202,9 @@ p2p.initP2P({
   },
 });
 
-export async function join(channelId: string, takeover = false) {
+export async function join(channelId: string, takeover = false, opts: { silent?: boolean; moved?: boolean } = {}) {
   const seq = ++joinSeq;
-  await leave();
+  await cleanup('idle', undefined, true);
   app().set({ takeover: undefined, notice: undefined });
   // prima chiedo il token: se sono collegato da un altro dispositivo non apro nemmeno il microfono
   let tok: { token: string; url: string };
@@ -211,12 +241,19 @@ export async function join(channelId: string, takeover = false) {
     r.on(RoomEvent.ParticipantConnected, (p) => {
       applyVolume(p);
       if (ready) p2p.addPeer(p.identity);
-      if (ready) playPresenceSound(p.identity, 'entry');
+      if (ready) {
+        chime('userJoin');
+        // il suo suono d'ingresso, se non ha scelto di entrare in silenzio
+        if (p.attributes['brusio.quiet'] !== '1') playPresenceSound(p.identity, 'entry');
+      }
       snapshot();
     })
       .on(RoomEvent.ParticipantDisconnected, (p) => {
         p2p.removePeer(p.identity);
-        if (ready) playPresenceSound(p.identity, 'exit');
+        if (ready) {
+          chime('userLeave');
+          playPresenceSound(p.identity, 'exit');
+        }
         snapshot();
       })
       .on(RoomEvent.DataReceived, (payload, participant, _kind, topic) => {
@@ -229,7 +266,7 @@ export async function join(channelId: string, takeover = false) {
           else if (m.t === 'kick') kickedBy = m.byName;
           else if (m.t === 'move') {
             const ch = app().channels.find((c) => c.id === m.channelId)?.name ?? 'un altro canale';
-            void join(m.channelId).then(() => app().set({ notice: `${m.byName} ti ha spostato in «${ch}».` }));
+            void join(m.channelId, false, { moved: true }).then(() => app().set({ notice: `${m.byName} ti ha spostato in «${ch}».` }));
           }
         } catch {
           /* messaggio non valido */
@@ -245,16 +282,19 @@ export async function join(channelId: string, takeover = false) {
       .on(RoomEvent.TrackUnpublished, snapshot)
       .on(RoomEvent.TrackSubscribed, (track: RemoteTrack, _pub, p) => {
         if (track.kind === Track.Kind.Audio) audioContainer().appendChild(track.attach());
+        bumpVideo();
         applyVolume(p);
         snapshot();
       })
       .on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack) => {
         track.detach().forEach((el) => el.remove());
+        bumpVideo();
         snapshot();
       })
       .on(RoomEvent.LocalTrackUnpublished, (pub) => {
         // anche quando si preme «Interrompi condivisione» nella barra del browser
         if (pub.source === Track.Source.ScreenShare) app().set({ sharing: false });
+        if (pub.source === Track.Source.Camera) app().set({ cameraOn: false });
         snapshot();
       })
       .on(RoomEvent.ParticipantAttributesChanged, snapshot)
@@ -277,8 +317,10 @@ export async function join(channelId: string, takeover = false) {
         }
       });
 
+    // entrare senza suono d'ingresso: lo dico agli altri con un attributo (lo legge chi è già dentro)
     // niente iscrizione automatica: la voce sì, lo schermo solo quando clicco «Guarda»
     await r.connect(url, token, { autoSubscribe: false });
+    if (opts.silent) await r.localParticipant.setAttributes({ 'brusio.quiet': '1' }).catch(() => {});
     if (seq !== joinSeq) {
       await r.disconnect();
       return;
@@ -296,7 +338,10 @@ export async function join(channelId: string, takeover = false) {
     setTimeout(() => void measurePing(), 2_000);
     r.remoteParticipants.forEach((p) => p2p.addPeer(p.identity));
     const me = app().me;
-    if (me) playPresenceSound(me.id, 'entry');
+    chime(opts.moved ? 'moved' : 'join');
+    if (me && !opts.silent) playPresenceSound(me.id, 'entry');
+    if (opts.silent) setTimeout(() => void r.localParticipant.setAttributes({ 'brusio.quiet': '' }).catch(() => {}), 3000);
+    lastActivity = Date.now();
     snapshot();
   } catch (e) {
     if (seq !== joinSeq) return;
@@ -351,7 +396,8 @@ function directMic(): MediaStreamTrack | null {
   return micEngine.track ?? null;
 }
 
-async function cleanup(conn: 'idle' | 'error', err?: string) {
+async function cleanup(conn: 'idle' | 'error', err?: string, switching = false) {
+  if (room && ready && !switching) chime('leave');
   ready = false;
   if (pingTimer) clearInterval(pingTimer);
   pingTimer = null;
@@ -363,7 +409,9 @@ async function cleanup(conn: 'idle' | 'error', err?: string) {
   if (r) await r.disconnect().catch(() => {});
   if (audioBox) audioBox.replaceChildren();
   await micEngine.release(HOLDER);
-  app().set({ channelId: null, conn, connError: err, participants: [], localOpen: false, watching: null, sharing: false, canSpeak: true });
+  wasLive = new Set();
+  prioActive = false;
+  app().set({ channelId: null, conn, connError: err, participants: [], localOpen: false, watching: null, sharing: false, canSpeak: true, cameraOn: false, priorityOn: false });
 }
 
 export async function leave() {
@@ -374,6 +422,7 @@ export async function leave() {
 export async function setMuted(muted: boolean) {
   // togliere il mute toglie anche il deafen (come ci si aspetta)
   if (!muted && app().deafened) await setDeafened(false);
+  if (muted !== app().muted) chime(muted ? 'mute' : 'unmute', true);
   app().set({ muted });
   if (localTrack) await (muted ? localTrack.mute() : localTrack.unmute());
   p2p.refreshMic(); // anche la voce in diretto si ferma
@@ -381,6 +430,7 @@ export async function setMuted(muted: boolean) {
 }
 
 export async function setDeafened(deafened: boolean) {
+  if (deafened !== app().deafened) chime(deafened ? 'deafen' : 'undeafen', true);
   app().set({ deafened });
   applyAllVolumes();
   if (localTrack) await (deafened || app().muted ? localTrack.mute() : localTrack.unmute());
@@ -396,6 +446,7 @@ export async function setOutputDevice(deviceId: string) {
 
 /** chiamato dal motore del microfono: aggiorna "sto parlando" per me */
 micEngine.onLevel((r) => {
+  if (r.open) lastActivity = Date.now();
   if (r.open !== app().localOpen) {
     app().set({ localOpen: r.open });
     snapshot();
@@ -403,6 +454,46 @@ micEngine.onLevel((r) => {
 });
 
 export const isInRoom = () => !!room;
+
+/** ultima volta che ho parlato o toccato qualcosa (per il canale AFK) */
+export let lastActivity = Date.now();
+export const touchActivity = () => {
+  lastActivity = Date.now();
+};
+
+// ── webcam ───────────────────────────────────────────────────────────────────
+/** cambia quando arriva o se ne va un video (i riquadri lo rileggono) */
+function bumpVideo() {
+  app().set({ videoTick: app().videoTick + 1 });
+}
+
+export async function setCamera(on: boolean): Promise<void> {
+  if (!room) return;
+  await room.localParticipant.setCameraEnabled(
+    on,
+    { resolution: { width: 1280, height: 720, frameRate: 30 } },
+    { simulcast: true, videoCodec: 'vp9', backupCodec: { codec: 'vp8' } },
+  );
+  app().set({ cameraOn: on });
+  await room.localParticipant.setAttributes({ [ATTR_CAMERA]: on ? '1' : '' }).catch(() => {});
+  bumpVideo();
+  snapshot();
+}
+
+/** traccia della webcam di una persona (anche la mia) */
+export function cameraTrack(identity: string) {
+  if (!room) return undefined;
+  const p = room.localParticipant.identity === identity ? room.localParticipant : room.remoteParticipants.get(identity);
+  return p?.getTrackPublication(Track.Source.Camera)?.videoTrack;
+}
+
+// ── priorità di parola ───────────────────────────────────────────────────────
+export async function setPriority(on: boolean): Promise<void> {
+  if (!room) return;
+  app().set({ priorityOn: on });
+  await room.localParticipant.setAttributes({ [ATTR_PRIORITY]: on ? '1' : '' }).catch(() => {});
+  snapshot();
+}
 
 // ── condivisione schermo ─────────────────────────────────────────────────────
 // Parte via server (LiveKit). Con dynacast, finché nessuno guarda il PC di chi condivide non codifica niente.

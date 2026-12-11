@@ -1,26 +1,34 @@
 import { useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { LogOut, X } from 'lucide-react';
 import { micEngine } from '../audio/engine';
 import { LIMITS } from '@brusio/shared';
 import { api, ApiError } from '../lib/api';
 import { playFile, MIN_SOUND_VOLUME } from '../lib/sounds';
 import { desktop, isDesktop, type DesktopInfo } from '../lib/desktop';
 import { isInstalledApp, useInstallPrompt } from '../lib/pwa';
-import { AccountSettings } from './AccountSettings';
-import { AdminPanel } from './AdminPanel';
-import { Name } from './Name';
+import { AccountSettings, ProfileSettings } from './AccountSettings';
+import { ChannelsSettings, InvitesSettings, MembersSettings, More, RolesSettings, ServerOverview, Switch } from './AdminPanel';
+import { SoundsAdmin } from './Soundboard';
+import { CHIMES, chime } from '../lib/chimes';
 import { useApp, useSettings, type Settings } from '../lib/store';
 import { leave, setOutputDevice } from '../lib/voice';
 
 const HOLDER = 'settings';
 const canPickOutput = typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype;
 
+type Section = 'account' | 'profile' | 'audio' | 'sounds' | 'keys' | 'app' | 'server' | 'roles' | 'channels' | 'members' | 'invites' | 'soundadmin';
+
+/** Impostazioni a schermo intero, con le sezioni a sinistra (come su Discord). */
 export function SettingsModal() {
   const set = useApp((s) => s.set);
-  const [tab, setTab] = useState<'audio' | 'sounds' | 'app' | 'account' | 'admin'>('audio');
-  // la scheda di gestione la vede chi può fare almeno una cosa lì dentro
-  const canManage = useApp((s) => !!s.me && (s.me.role === 'admin' || s.me.perms.invites || s.me.perms.channels || s.me.perms.users));
-  const close = () => set({ settingsOpen: false });
+  const me = useApp((s) => s.me)!;
+  const group = useApp((s) => s.group);
+  const initial = useApp((s) => s.settingsSection);
+  const start = initial?.startsWith('channel:') ? 'channels' : ((initial as Section | undefined) ?? 'account');
+  const [sec, setSec] = useState<Section>(start);
+  const [navOpen, setNavOpen] = useState(false);
+  const p = me.perms;
+  const close = () => set({ settingsOpen: false, settingsSection: undefined });
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
@@ -28,36 +36,114 @@ export function SettingsModal() {
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  const server: [Section, string, boolean][] = [
+    ['server', 'Panoramica', p.server],
+    ['roles', 'Ruoli', p.roles],
+    ['channels', 'Canali', p.channels],
+    ['members', 'Membri', p.users],
+    ['invites', 'Inviti', p.invites],
+    ['soundadmin', 'Soundboard', p.deleteAny || p.upload],
+  ];
+  const item = (k: Section, label: string) => (
+    <button key={k} className={sec === k ? 'active' : ''} onClick={() => (setSec(k), setNavOpen(false))}>
+      {label}
+    </button>
+  );
+  const visibleServer = server.filter(([, , ok]) => ok);
   return (
-    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && close()}>
-      <div className="modal" role="dialog" aria-label="Impostazioni">
-        <nav className="modal-tabs">
-          <button className={tab === 'audio' ? 'active' : ''} onClick={() => setTab('audio')}>
-            Voce e audio
-          </button>
-          <button className={tab === 'sounds' ? 'active' : ''} onClick={() => setTab('sounds')}>
-            Suoni
-          </button>
-          <button className={tab === 'app' ? 'active' : ''} onClick={() => setTab('app')}>
-            App
-          </button>
-          {canManage && (
-            <button className={tab === 'admin' ? 'active' : ''} onClick={() => setTab('admin')}>
-              Admin
-            </button>
+    <div className="settings-screen" role="dialog" aria-label="Impostazioni">
+      <nav className={`ss-nav ${navOpen ? 'open' : ''}`}>
+        <div className="ss-nav-inner">
+          <h6>Impostazioni utente</h6>
+          {item('account', 'Il mio account')}
+          {item('profile', 'Profilo')}
+          <h6>Impostazioni dell'app</h6>
+          {item('audio', 'Voce e video')}
+          {item('sounds', 'Suoni e notifiche')}
+          {item('keys', 'Scorciatoie')}
+          {item('app', 'App e installazione')}
+          {visibleServer.length > 0 && (
+            <>
+              <h6>{group.name ?? 'Gruppo'}</h6>
+              {visibleServer.map(([k, l]) => item(k, l))}
+            </>
           )}
-          <button className={tab === 'account' ? 'active' : ''} onClick={() => setTab('account')}>
-            Account
+          <div className="ss-sep" />
+          <button
+            className="danger-text"
+            onClick={async () => {
+              await leave();
+              await api.logout().catch(() => {});
+              set({ me: null, settingsOpen: false });
+            }}
+          >
+            Esci <LogOut size={14} />
           </button>
-          <div className="spacer" />
-          <button className="icon" onClick={close} title="Chiudi (Esc)">
-            <X size={20} />
-          </button>
-        </nav>
-        <div className="modal-body">
-          {tab === 'audio' ? <AudioSettings /> : tab === 'sounds' ? <SoundSettings /> : tab === 'app' ? <AppSettings /> : tab === 'admin' ? <AdminPanel /> : <AccountSettings />}
         </div>
-      </div>
+      </nav>
+      <main className="ss-main">
+        <button className="ss-menu only-mobile" onClick={() => setNavOpen((o) => !o)}>
+          ☰ Sezioni
+        </button>
+        <div className="ss-content">
+          {sec === 'account' ? (
+            <AccountSettings />
+          ) : sec === 'profile' ? (
+            <ProfileSettings />
+          ) : sec === 'audio' ? (
+            <AudioSettings />
+          ) : sec === 'sounds' ? (
+            <SoundSettings />
+          ) : sec === 'keys' ? (
+            <KeySettings />
+          ) : sec === 'app' ? (
+            <AppSettings />
+          ) : sec === 'server' ? (
+            <ServerOverview />
+          ) : sec === 'roles' ? (
+            <RolesSettings />
+          ) : sec === 'channels' ? (
+            <ChannelsSettings initial={initial?.startsWith('channel:') ? initial.slice(8) : undefined} />
+          ) : sec === 'members' ? (
+            <MembersSettings />
+          ) : sec === 'invites' ? (
+            <InvitesSettings />
+          ) : (
+            <SoundsAdmin />
+          )}
+        </div>
+        <button className="ss-close" onClick={close} title="Chiudi (Esc)">
+          <X size={18} />
+          <span>ESC</span>
+        </button>
+      </main>
+    </div>
+  );
+}
+
+function KeySettings() {
+  return (
+    <div className="settings">
+      <h2>Scorciatoie</h2>
+      <ul className="keys">
+        <li>
+          <span className="grow">Silenzia / riattiva il microfono</span>
+          <kbd>Ctrl</kbd> <kbd>Maiusc</kbd> <kbd>M</kbd>
+        </li>
+        <li>
+          <span className="grow">Disattiva / riattiva l'audio</span>
+          <kbd>Ctrl</kbd> <kbd>Maiusc</kbd> <kbd>D</kbd>
+        </li>
+        <li>
+          <span className="grow">Apri la soundboard</span>
+          <kbd>Ctrl</kbd> <kbd>Maiusc</kbd> <kbd>S</kbd>
+        </li>
+        <li>
+          <span className="grow">Chiudi menu e finestre</span>
+          <kbd>Esc</kbd>
+        </li>
+      </ul>
+      <p className="dim small">Sul Mac al posto di Ctrl si usa ⌘. Funzionano quando la finestra di Brusio è in primo piano.</p>
     </div>
   );
 }
@@ -77,6 +163,12 @@ function useDevices() {
   return devices;
 }
 
+/** profili del microfono, come «Isolamento voce» / «Studio» di Discord */
+const PROFILES: Record<'voce' | 'studio', Partial<Settings>> = {
+  voce: { rnnoise: true, echoCancellation: true, autoGainControl: false, autoVoiceGain: true, highpass: true, compressor: true, nativeNoiseSuppression: false },
+  studio: { rnnoise: false, echoCancellation: false, autoGainControl: false, autoVoiceGain: false, highpass: false, compressor: false, nativeNoiseSuppression: false },
+};
+
 function AudioSettings() {
   const s = useSettings((x) => x.settings);
   const patch = useSettings((x) => x.patch);
@@ -93,7 +185,9 @@ function AudioSettings() {
     };
   }, []);
 
-  function update(p: Partial<Settings>) {
+  function update(p: Partial<Settings>, custom = true) {
+    const filterKeys = ['rnnoise', 'echoCancellation', 'autoGainControl', 'autoVoiceGain', 'highpass', 'compressor', 'nativeNoiseSuppression'];
+    if (custom && Object.keys(p).some((k) => filterKeys.includes(k))) p = { ...p, inputProfile: 'custom' };
     patch(p);
     const next = { ...useSettings.getState().settings };
     void micEngine.update(next).catch((e: Error) => setMicErr(e.message));
@@ -114,12 +208,13 @@ function AudioSettings() {
 
   return (
     <div className="settings">
+      <h2>Voce e video</h2>
       {micErr && <p className="error">Microfono non disponibile: {micErr}</p>}
 
       <div className="two-cols">
         <label className="field">
           <span>Microfono</span>
-          <select value={s.inputDeviceId} onChange={(e) => update({ inputDeviceId: e.target.value })}>
+          <select value={s.inputDeviceId} onChange={(e) => update({ inputDeviceId: e.target.value }, false)}>
             <option value="default">Predefinito di sistema</option>
             {inputs
               .filter((d) => d.deviceId && d.deviceId !== 'default')
@@ -135,7 +230,7 @@ function AudioSettings() {
           <select
             value={s.outputDeviceId}
             disabled={!canPickOutput}
-            onChange={(e) => update({ outputDeviceId: e.target.value })}
+            onChange={(e) => update({ outputDeviceId: e.target.value }, false)}
             title={canPickOutput ? '' : 'Questo browser non permette di scegliere l’uscita'}
           >
             <option value="default">Predefinita di sistema</option>
@@ -150,66 +245,76 @@ function AudioSettings() {
         </label>
       </div>
 
-      <h3>Attivazione a voce</h3>
-      <p className="dim small">
-        Il microfono si apre solo quando parli: la barra diventa verde quando gli altri ti sentono. Sposta la soglia
-        appena sopra il rumore di fondo (tastiera, ventole).
-      </p>
-      <LevelMeter thresholdDb={s.thresholdDb} onThreshold={(v) => update({ thresholdDb: v })} />
+      <h3>Test del microfono</h3>
+      <LevelMeter thresholdDb={s.thresholdDb} onThreshold={(v) => update({ thresholdDb: v }, false)} />
       <div className="row">
         <button className={testing ? 'primary' : ''} onClick={toggleTest}>
-          {testing ? 'Ferma il test' : 'Test del microfono'}
+          {testing ? 'Ferma il test' : 'Facciamo un test'}
         </button>
-        <span className="dim small">
-          {testing ? 'Ti senti come ti sentono gli altri (meglio con le cuffie).' : 'Riascolta la tua voce già filtrata.'}
-        </span>
+        <span className="dim small">{testing ? 'Ti senti come ti sentono gli altri.' : 'Riascolta la tua voce già filtrata (meglio con le cuffie).'}</span>
       </div>
+      <More label="Come funziona l'attivazione a voce">
+        Il microfono si apre solo quando parli e la barra diventa verde. Il segno arancione è la soglia: spostala appena sopra il rumore di fondo. Sotto il
+        segno grigio (rumore della stanza + 10 dB) non si apre mai, così tastiera e ventole restano fuori.
+      </More>
+
+      <h3>Profilo del microfono</h3>
+      <div className="profiles">
+        {(
+          [
+            ['voce', 'Isolamento voce', 'Solo la tua voce: rumori tolti, volume regolato da solo.'],
+            ['studio', 'Studio', 'Il suono puro del microfono, senza filtri. Per microfoni buoni.'],
+            ['custom', 'Personalizzato', 'Scegli tu i filtri qui sotto.'],
+          ] as const
+        ).map(([k, label, hint]) => (
+          <button
+            key={k}
+            className={`profile-card-btn ${s.inputProfile === k ? 'on' : ''}`}
+            onClick={() => (k === 'custom' ? patch({ inputProfile: 'custom' }) : update({ ...PROFILES[k], inputProfile: k }, false))}
+          >
+            <span className="radio" />
+            <span>
+              <strong>{label}</strong>
+              <span className="dim small block">{hint}</span>
+            </span>
+          </button>
+        ))}
+      </div>
+
+      <h3>Volume del microfono</h3>
+      <Switch
+        label="Guadagno automatico sulla voce"
+        hint="Brusio ascolta la tua voce e regola da solo il volume: piano o lontano dal microfono ti sentono uguale, e se urli non distorce. Il volume cambia piano, solo mentre parli."
+        checked={s.autoVoiceGain !== false}
+        onChange={(v) => update({ autoVoiceGain: v })}
+      />
+      <label className="field">
+        <span>Volume di partenza: {Math.round(s.inputGain * 100)}%</span>
+        <input type="range" min={0} max={2} step={0.05} value={s.inputGain} onChange={(e) => update({ inputGain: Number(e.target.value) }, false)} />
+      </label>
       <label className="field">
         <span>Tieni aperto dopo la voce: {s.holdMs} ms</span>
-        <input type="range" min={100} max={1000} step={50} value={s.holdMs} onChange={(e) => update({ holdMs: Number(e.target.value) })} />
-      </label>
-      <label className="field">
-        <span>Volume del microfono: {Math.round(s.inputGain * 100)}%</span>
-        <input type="range" min={0} max={2} step={0.05} value={s.inputGain} onChange={(e) => update({ inputGain: Number(e.target.value) })} />
+        <input type="range" min={100} max={1000} step={50} value={s.holdMs} onChange={(e) => update({ holdMs: Number(e.target.value) }, false)} />
       </label>
 
-      <h3>Filtri</h3>
-      <Toggle
-        label="Soppressione del rumore (RNNoise)"
-        hint="Toglie ventole, tastiera e rumori di fondo. Aiuta anche l'attivazione a voce a riconoscere la voce."
-        checked={s.rnnoise}
-        onChange={(v) => update({ rnnoise: v })}
-      />
-      <Toggle
-        label="Cancellazione dell'eco"
-        hint="Necessaria se usi le casse invece delle cuffie."
-        checked={s.echoCancellation}
-        onChange={(v) => update({ echoCancellation: v })}
-      />
-      <Toggle
-        label="Controllo automatico del guadagno"
-        hint="Il browser regola da solo il volume del microfono."
-        checked={s.autoGainControl}
-        onChange={(v) => update({ autoGainControl: v })}
-      />
-      <Toggle
-        label="Filtro passa-alto (80 Hz)"
-        hint="Taglia rimbombi, colpi sulla scrivania e ronzii bassi."
-        checked={s.highpass}
-        onChange={(v) => update({ highpass: v })}
-      />
-      <Toggle
-        label="Compressore leggero"
-        hint="Rende più uniforme il volume della voce."
-        checked={s.compressor}
-        onChange={(v) => update({ compressor: v })}
-      />
-      <Toggle
-        label="Soppressione del rumore del browser"
-        hint="Alternativa più leggera a RNNoise; di solito meglio lasciarla spenta se RNNoise è acceso."
-        checked={s.nativeNoiseSuppression}
-        onChange={(v) => update({ nativeNoiseSuppression: v })}
-      />
+      <details className="more block-more" open={s.inputProfile === 'custom'}>
+        <summary>Filtri avanzati</summary>
+        <div className="more-body">
+          <Switch label="Soppressione del rumore (RNNoise)" hint="Toglie ventole, tastiera e rumori di fondo; aiuta anche a riconoscere la voce." checked={s.rnnoise} onChange={(v) => update({ rnnoise: v })} />
+          <Switch label="Cancellazione dell'eco" hint="Necessaria se usi le casse invece delle cuffie." checked={s.echoCancellation} onChange={(v) => update({ echoCancellation: v })} />
+          <Switch label="Filtro passa-alto (80 Hz)" hint="Taglia rimbombi, colpi sulla scrivania e ronzii." checked={s.highpass} onChange={(v) => update({ highpass: v })} />
+          <Switch label="Compressore leggero" hint="Rende più uniforme il volume della voce." checked={s.compressor} onChange={(v) => update({ compressor: v })} />
+          <Switch label="Guadagno automatico del browser" hint="Quello del sistema: di solito meglio spento se è acceso quello di Brusio." checked={s.autoGainControl} onChange={(v) => update({ autoGainControl: v })} />
+          <Switch label="Soppressione del rumore del browser" hint="Più leggera di RNNoise; meglio spenta se RNNoise è acceso." checked={s.nativeNoiseSuppression} onChange={(v) => update({ nativeNoiseSuppression: v })} />
+        </div>
+      </details>
+
+      <h3>Altro</h3>
+      <Switch label="Chiedi prima di cambiare canale" hint="Se sei già in voce, chiede conferma prima di passare a un altro canale." checked={s.confirmSwitch} onChange={(v) => patch({ confirmSwitch: v })} />
+      <label className="field">
+        <span>Volume dell'audio degli stream: {Math.round(s.streamVolume * 100)}%</span>
+        <input type="range" min={0} max={1.5} step={0.05} value={s.streamVolume} onChange={(e) => patch({ streamVolume: Number(e.target.value) })} />
+      </label>
     </div>
   );
 }
@@ -235,6 +340,7 @@ function LevelMeter({ thresholdDb, onThreshold }: { thresholdDb: number; onThres
   const barRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [floor, setFloor] = useState(-70);
+  const [agc, setAgc] = useState(0);
 
   useEffect(() => {
     let level = MIN_DB;
@@ -244,7 +350,10 @@ function LevelMeter({ thresholdDb, onThreshold }: { thresholdDb: number; onThres
       level = r.db > level ? r.db : level * 0.85 + r.db * 0.15;
       if (barRef.current) barRef.current.style.width = `${pct(level)}%`;
       setOpen(r.open);
-      if (++n % 10 === 0) setFloor(Math.round(r.floor ?? -70));
+      if (++n % 10 === 0) {
+        setFloor(Math.round(r.floor ?? -70));
+        setAgc(r.agc ?? 0);
+      }
     });
   }, []);
 
@@ -267,7 +376,7 @@ function LevelMeter({ thresholdDb, onThreshold }: { thresholdDb: number; onThres
       />
       <div className="row small dim">
         <span>
-          Soglia: {thresholdDb} dB · rumore della stanza: {floor} dB (si apre sopra {Math.max(thresholdDb, floor + 10)} dB)
+          Soglia {thresholdDb} dB · stanza {floor} dB{agc ? ` · guadagno ${agc > 0 ? '+' : ''}${agc} dB` : ''}
         </span>
         <span className={open ? 'ok' : ''}>{open ? '● trasmetti' : '○ silenzio'}</span>
       </div>
@@ -282,13 +391,9 @@ function SoundSettings() {
   const sounds = useApp((x) => x.sounds);
   const users = useApp((x) => x.users);
   const mine = users.find((u) => u.id === me.id);
-  const isAdmin = me.perms.muteOthers; // può spegnere i suoni degli altri
+  const canMute = me.perms.muteOthers; // può spegnere i suoni degli altri
   const short = sounds.filter((x) => x.durationMs <= LIMITS.entryMaxMs + 60);
   const [err, setErr] = useState<string | null>(null);
-
-  function toggleIn(list: string[], id: string) {
-    return list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
-  }
 
   function pickSound(kind: 'entrySoundId' | 'exitSoundId', id: string) {
     setErr(null);
@@ -313,68 +418,64 @@ function SoundSettings() {
       </div>
     );
   }
+  const vmin = canMute ? 0 : MIN_SOUND_VOLUME;
 
   return (
     <div className="settings">
-      <h3>I miei suoni</h3>
+      <h2>Suoni e notifiche</h2>
+      <h3>Il mio suono d'ingresso</h3>
       {me.perms.entrySound ? (
         <>
-          <p className="dim small">Partono per tutti quando entri o esci da un canale. Vanno bene i suoni fino a {LIMITS.entryMaxMs / 1000} secondi.</p>
-          <label className="field">
-            <span>Quando entro</span>
-            <SoundSelect kind="entrySoundId" value={mine?.entrySoundId ?? null} />
-          </label>
-          <label className="field">
-            <span>Quando esco</span>
-            <SoundSelect kind="exitSoundId" value={mine?.exitSoundId ?? null} />
-          </label>
+          <p className="dim small">Parte per tutti quando entri o esci (suoni fino a {LIMITS.entryMaxMs / 1000} s). Col tasto destro su un canale puoi entrare senza.</p>
+          <div className="two-cols">
+            <label className="field">
+              <span>Quando entro</span>
+              <SoundSelect kind="entrySoundId" value={mine?.entrySoundId ?? null} />
+            </label>
+            <label className="field">
+              <span>Quando esco</span>
+              <SoundSelect kind="exitSoundId" value={mine?.exitSoundId ?? null} />
+            </label>
+          </div>
         </>
       ) : (
-        <p className="dim small">Il tuo gruppo non può avere un suono d'ingresso.</p>
+        <p className="dim small">Il tuo ruolo non può avere un suono d'ingresso.</p>
       )}
       {err && <p className="error">{err}</p>}
 
-      <h3>Cosa sento io</h3>
+      <h3>Soundboard</h3>
       <label className="field">
-        <span>Volume di soundboard e suoni d'ingresso: {Math.round(Math.max(s.soundboardVolume, isAdmin ? 0 : MIN_SOUND_VOLUME) * 100)}%</span>
-        <input
-          type="range"
-          min={isAdmin ? 0 : MIN_SOUND_VOLUME}
-          max={1.5}
-          step={0.05}
-          value={Math.max(s.soundboardVolume, isAdmin ? 0 : MIN_SOUND_VOLUME)}
-          onChange={(e) => patch({ soundboardVolume: Number(e.target.value) })}
-        />
+        <span>Volume della soundboard e degli ingressi: {Math.round(Math.max(s.soundboardVolume, vmin) * 100)}%</span>
+        <input type="range" min={vmin} max={1.5} step={0.05} value={Math.max(s.soundboardVolume, vmin)} onChange={(e) => patch({ soundboardVolume: Number(e.target.value) })} />
       </label>
-      {!isAdmin && (
-        <p className="dim small">I suoni restano sempre accesi per tutti: puoi solo abbassarli (fino al 20%).</p>
-      )}
-      {isAdmin && (
+      {canMute ? (
         <>
-      <Toggle label="Soundboard" hint="Senti i suoni che gli altri fanno partire." checked={s.soundboardEnabled} onChange={(v) => patch({ soundboardEnabled: v })} />
-      <Toggle label="Suoni d'ingresso e d'uscita" hint="Senti il suono scelto da chi entra o esce." checked={s.entrySoundsEnabled} onChange={(v) => patch({ entrySoundsEnabled: v })} />
+          <Switch label="Senti la soundboard" checked={s.soundboardEnabled} onChange={(v) => patch({ soundboardEnabled: v })} />
+          <Switch label="Senti i suoni d'ingresso e d'uscita" checked={s.entrySoundsEnabled} onChange={(v) => patch({ entrySoundsEnabled: v })} />
+          <p className="dim small">Per spegnerli a una sola persona: tasto destro sul suo nome.</p>
+        </>
+      ) : (
+        <p className="dim small">I suoni restano accesi per tutti: puoi solo abbassarli (fino al 20%).</p>
+      )}
 
-      <h3>Per persona (solo admin)</h3>
-      <div className="people">
-        {users
-          .filter((u) => u.id !== me.id)
-          .map((u) => (
-            <div key={u.id} className="person row">
-              <Name userId={u.id} fallback={u.displayName} />
-              <label className="mini-check">
-                <input type="checkbox" checked={!s.mutedEntryUsers.includes(u.id)} onChange={() => patch({ mutedEntryUsers: toggleIn(s.mutedEntryUsers, u.id) })} />
-                ingresso/uscita
-              </label>
-              <label className="mini-check">
-                <input type="checkbox" checked={!s.mutedSoundboardUsers.includes(u.id)} onChange={() => patch({ mutedSoundboardUsers: toggleIn(s.mutedSoundboardUsers, u.id) })} />
-                soundboard
-              </label>
+      <h3>Suoni di notifica</h3>
+      <label className="field">
+        <span>Volume delle notifiche: {Math.round(s.chimeVolume * 100)}%</span>
+        <input type="range" min={0} max={1} step={0.05} value={s.chimeVolume} onChange={(e) => patch({ chimeVolume: Number(e.target.value) })} onMouseUp={() => chime('join', true)} />
+      </label>
+      <details className="more block-more">
+        <summary>Scegli quali notifiche sentire ({CHIMES.filter((c) => s.chimes[c.kind] !== false).length}/{CHIMES.length})</summary>
+        <div className="more-body">
+          {CHIMES.map((c) => (
+            <div key={c.kind} className="chime-row">
+              <button className="icon" title="Ascolta" onClick={() => chime(c.kind, true)}>
+                ▶
+              </button>
+              <Switch label={c.label} checked={s.chimes[c.kind] !== false} onChange={(v) => patch({ chimes: { ...s.chimes, [c.kind]: v } })} />
             </div>
           ))}
-        {users.length <= 1 && <p className="dim small">Ancora nessun altro.</p>}
-      </div>
-        </>
-      )}
+        </div>
+      </details>
     </div>
   );
 }
@@ -384,6 +485,7 @@ function WebAppSettings() {
   const installed = isInstalledApp();
   return (
     <div className="settings">
+      <h2>App e installazione</h2>
       <h3>Brusio come app</h3>
       {installed ? (
         <p>✅ Stai usando Brusio come app installata. Si aggiorna da sola.</p>
@@ -404,31 +506,39 @@ function WebAppSettings() {
           )}
         </>
       )}
-      <h3>Sul Mac</h3>
-      <p className="dim small">
+      <details className="more block-more">
+        <summary>Sul Mac</summary>
+        <p className="dim small more-body">
         Con <strong>Chrome</strong> o <strong>Edge</strong>: menu ⋮ → <strong>Trasmetti, salva e condividi</strong> (Edge:{' '}
         <strong>App</strong>) → <strong>Installa Brusio</strong>. Con <strong>Safari</strong>: menu File →{' '}
         <strong>Aggiungi al Dock</strong>. Con Chrome/Edge funziona anche la condivisione schermo.
       </p>
-      <h3>Sul telefono Android</h3>
-      <p className="dim small">
+      </details>
+      <details className="more block-more">
+        <summary>Sul telefono Android</summary>
+        <p className="dim small more-body">
         Apri Brusio con <strong>Chrome</strong> → menu <strong>⋮</strong> → <strong>Installa app</strong> (o «Aggiungi a
         schermata Home»). La voce resta attiva anche mentre giochi: Chrome mostra la notifica «sta usando il microfono».
         Se si interrompe, in Impostazioni → App → Chrome → Batteria scegli <strong>Senza restrizioni</strong>.
       </p>
-      <h3>Avvio con Windows</h3>
-      <p className="dim small">
+      </details>
+      <details className="more block-more">
+        <summary>Avvio con Windows</summary>
+        <p className="dim small more-body">
         Con Edge: apri <code>edge://apps</code>, clic destro su Brusio → <strong>Avvia automaticamente all'accesso</strong>. Con
         Chrome: tasto destro sull'icona di Brusio nel menu Start → <strong>Altro</strong> → <strong>Apri percorso file</strong> e
         copia il collegamento in <code>shell:startup</code>.
       </p>
-      <h3>App per Windows (in prova)</h3>
-      <p className="dim small">
+      </details>
+      <details className="more block-more">
+        <summary>App per Windows (in prova)</summary>
+        <p className="dim small more-body">
         C'è anche un'app classica con l'icona vicino all'orologio, ma finché non è firmata Windows può bloccarla («Smart App
         Control»). Se si apre sul tuo PC va bene usarla.
       </p>
+      </details>
       <a className="button" href="/download/windows">
-        Scarica l'app classica
+        Scarica l'app classica (in prova)
       </a>
     </div>
   );

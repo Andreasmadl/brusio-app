@@ -14,7 +14,8 @@ import {
   type AuthenticationResponseJSON,
   type RegistrationResponseJSON,
 } from '@simplewebauthn/server';
-import { NAME_RULES, pinProblem, type InviteInfo, type PasskeyInfo, type Role } from '@brusio/shared';
+import { NAME_RULES, pinProblem, type InviteInfo, type PasskeyInfo } from '@brusio/shared';
+import { invalidatePerms, roleById } from '../perms.js';
 import { config } from '../config.js';
 import { getDb, now } from '../db/index.js';
 import { createSession, hashPin, meById, requireUser, toMe, verifyPin } from '../auth.js';
@@ -56,13 +57,13 @@ interface InviteRow {
   revoked_at: number | null;
   created_by_name: string;
   kind: 'personale' | 'gruppo';
-  grp: Role;
+  role_id: string | null;
 }
 
 function inviteByToken(token: string): InviteRow | undefined {
   return getDb()
     .prepare(
-      `SELECT i.id, i.expires_at, i.max_uses, i.uses, i.revoked_at, i.kind, i.grp, u.display_name AS created_by_name
+      `SELECT i.id, i.expires_at, i.max_uses, i.uses, i.revoked_at, i.kind, i.role_id, u.display_name AS created_by_name
          FROM invites i JOIN users u ON u.id = i.created_by WHERE i.token_hash = ?`,
     )
     .get(sha256(token)) as InviteRow | undefined;
@@ -158,7 +159,7 @@ export async function accountRoutes(app: FastifyInstance) {
   /** crea l'account consumando un uso dell'invito (con passkey, oppure senza: la aggiungerà dopo) */
   function createFromInvite(token: string, inviteId: string, userId: string, displayName: string, pinHash: string | null = null): 'ok' | string {
     const db = getDb();
-    return db.transaction(() => {
+    const res = db.transaction(() => {
       const row = inviteByToken(token);
       const st = inviteState(row);
       if (!st.valid || row!.id !== inviteId) return `invito_${st.reason ?? 'cambiato'}`;
@@ -166,9 +167,13 @@ export async function accountRoutes(app: FastifyInstance) {
       // entra nel gruppo scelto da chi ha creato l'invito (di solito «amici»)
       db.prepare(
         'INSERT INTO users (id, username, display_name, role, grp, created_at, invite_id, pin_hash) VALUES (?,?,?,?,?,?,?,?)',
-      ).run(userId, uniqueUsername(displayName), displayName, 'member', row!.grp ?? 'amici', now(), inviteId, pinHash);
+      ).run(userId, uniqueUsername(displayName), displayName, 'member', 'amici', now(), inviteId, pinHash);
+      // ruolo dato dall'invito (se esiste ancora)
+      if (row!.role_id && roleById(row!.role_id)) db.prepare('INSERT INTO user_roles (user_id, role_id) VALUES (?,?)').run(userId, row!.role_id);
       return 'ok';
     })();
+    invalidatePerms(); // il nuovo account ha il suo ruolo
+    return res;
   }
 
   /** account dall'invito con nome utente + PIN invece della passkey */
@@ -464,11 +469,26 @@ export async function accountRoutes(app: FastifyInstance) {
     },
   );
 
-  app.put<{ Body: { displayName?: string } }>('/api/me/profile', { preHandler: requireUser }, async (req, reply) => {
-    const name = cleanName(req.body?.displayName);
-    if (!name) return reply.code(400).send({ error: 'nome_non_valido' });
-    getDb().prepare('UPDATE users SET display_name = ? WHERE id = ?').run(name, req.user!.id);
-    bus.emit({ type: 'users' });
-    return { ...req.user!, displayName: name };
-  });
+  app.put<{ Body: { displayName?: string; bio?: string | null; pronouns?: string | null; bannerColor?: string | null } }>(
+    '/api/me/profile',
+    { preHandler: requireUser },
+    async (req, reply) => {
+      const b = req.body ?? {};
+      const db = getDb();
+      const id = req.user!.id;
+      if (b.displayName !== undefined) {
+        const name = cleanName(b.displayName);
+        if (!name) return reply.code(400).send({ error: 'nome_non_valido' });
+        db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(name, id);
+      }
+      if (b.bio !== undefined) db.prepare('UPDATE users SET bio = ? WHERE id = ?').run(String(b.bio ?? '').trim().slice(0, 190) || null, id);
+      if (b.pronouns !== undefined) db.prepare('UPDATE users SET pronouns = ? WHERE id = ?').run(String(b.pronouns ?? '').trim().slice(0, 40) || null, id);
+      if (b.bannerColor !== undefined) {
+        if (b.bannerColor !== null && !/^#[0-9a-fA-F]{6}$/.test(b.bannerColor)) return reply.code(400).send({ error: 'colore_non_valido' });
+        db.prepare('UPDATE users SET banner_color = ? WHERE id = ?').run(b.bannerColor, id);
+      }
+      bus.emit({ type: 'users' });
+      return meById(id);
+    },
+  );
 }
