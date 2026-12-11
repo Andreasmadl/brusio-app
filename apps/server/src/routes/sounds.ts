@@ -49,16 +49,22 @@ function serial<T>(fn: () => Promise<T>): Promise<T> {
 // anti-spam in memoria: ultimo suono e suoni dell'ultimo minuto, per persona
 const plays = new Map<string, number[]>();
 
-function checkCooldown(userId: string): number {
+/** fine dell'attesa di ogni persona: il suono precedente deve essere finito (almeno 3 s) */
+const busyUntil = new Map<string, number>();
+
+/** attesa rimasta in ms (0 = può suonare); se può, registra il suono che dura durationMs */
+function checkCooldown(userId: string, durationMs: number): number {
   const t = now();
+  const until = busyUntil.get(userId) ?? 0;
+  if (until > t) return until - t;
   const list = (plays.get(userId) ?? []).filter((x) => t - x < 60_000);
-  const last = list[list.length - 1];
-  if (last && t - last < LIMITS.cooldownMs) return LIMITS.cooldownMs - (t - last);
   if (list.length >= LIMITS.perMinute) return 60_000 - (t - list[0]!);
   list.push(t);
   plays.set(userId, list);
+  busyUntil.set(userId, t + cooldownFor(durationMs));
   return 0;
 }
+const cooldownFor = (durationMs: number) => Math.max(LIMITS.cooldownMs, durationMs);
 
 const cleanName = (s: unknown) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 32);
 const cleanEmoji = (s: unknown) => {
@@ -193,11 +199,11 @@ export async function soundRoutes(app: FastifyInstance) {
       } catch {
         return reply.code(403).send({ error: 'non_nel_canale', message: 'Entra nel canale per suonare' });
       }
-      const wait = checkCooldown(me.id);
+      const wait = checkCooldown(me.id, s.duration_ms);
       if (wait > 0) return reply.code(429).send({ error: 'cooldown', retryAfterMs: wait });
       const msg: DataMessage = { t: 'sound', soundId: s.id, file: `${s.file_hash}.ogg`, by: me.id, byName: me.displayName, name: s.name };
       await roomService.sendData(room, new TextEncoder().encode(JSON.stringify(msg)), DataPacket_Kind.RELIABLE, { topic: DATA_TOPIC });
-      return { ok: true, cooldownMs: LIMITS.cooldownMs };
+      return { ok: true, cooldownMs: cooldownFor(s.duration_ms) };
     },
   );
 }

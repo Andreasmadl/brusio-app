@@ -16,6 +16,8 @@ export interface Settings extends MicSettings {
   mutedEntryUsers: string[];
   /** persone di cui non voglio sentire la soundboard */
   mutedSoundboardUsers: string[];
+  /** soundboard chiusa (solo la barra) */
+  soundboardCollapsed?: boolean;
   /** volume dell'audio degli stream che guardo, 0..1.5 */
   streamVolume: number;
   /** qualità quando condivido il mio schermo */
@@ -102,7 +104,7 @@ interface AppState {
   /** avviso da mostrare (es. "ora sei collegato da un altro dispositivo") */
   notice?: string;
   /** ultimo suono suonato nel canale (per l'avviso "X ha suonato Y") */
-  lastSound?: { by: string; byId?: string; name: string; at: number };
+  lastSound?: { by: string; byId?: string; name: string; soundId?: string; at: number };
   /** miei soprannomi per gli altri: userId → soprannome */
   nicknames: Record<string, string>;
   /** identity di chi sto guardando (null = nessuno) */

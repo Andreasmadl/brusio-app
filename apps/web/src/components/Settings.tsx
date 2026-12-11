@@ -3,7 +3,7 @@ import { X } from 'lucide-react';
 import { micEngine } from '../audio/engine';
 import { LIMITS } from '@brusio/shared';
 import { api, ApiError } from '../lib/api';
-import { playFile } from '../lib/sounds';
+import { playFile, MIN_SOUND_VOLUME } from '../lib/sounds';
 import { desktop, isDesktop, type DesktopInfo } from '../lib/desktop';
 import { isInstalledApp, useInstallPrompt } from '../lib/pwa';
 import { AccountSettings } from './AccountSettings';
@@ -281,6 +281,7 @@ function SoundSettings() {
   const sounds = useApp((x) => x.sounds);
   const users = useApp((x) => x.users);
   const mine = users.find((u) => u.id === me.id);
+  const isAdmin = me.role === 'admin';
   const short = sounds.filter((x) => x.durationMs <= LIMITS.entryMaxMs + 60);
   const [err, setErr] = useState<string | null>(null);
 
@@ -328,13 +329,25 @@ function SoundSettings() {
 
       <h3>Cosa sento io</h3>
       <label className="field">
-        <span>Volume di soundboard e suoni d'ingresso: {Math.round(s.soundboardVolume * 100)}%</span>
-        <input type="range" min={0} max={1.5} step={0.05} value={s.soundboardVolume} onChange={(e) => patch({ soundboardVolume: Number(e.target.value) })} />
+        <span>Volume di soundboard e suoni d'ingresso: {Math.round(Math.max(s.soundboardVolume, isAdmin ? 0 : MIN_SOUND_VOLUME) * 100)}%</span>
+        <input
+          type="range"
+          min={isAdmin ? 0 : MIN_SOUND_VOLUME}
+          max={1.5}
+          step={0.05}
+          value={Math.max(s.soundboardVolume, isAdmin ? 0 : MIN_SOUND_VOLUME)}
+          onChange={(e) => patch({ soundboardVolume: Number(e.target.value) })}
+        />
       </label>
+      {!isAdmin && (
+        <p className="dim small">I suoni restano sempre accesi per tutti: puoi solo abbassarli (fino al 20%).</p>
+      )}
+      {isAdmin && (
+        <>
       <Toggle label="Soundboard" hint="Senti i suoni che gli altri fanno partire." checked={s.soundboardEnabled} onChange={(v) => patch({ soundboardEnabled: v })} />
       <Toggle label="Suoni d'ingresso e d'uscita" hint="Senti il suono scelto da chi entra o esce." checked={s.entrySoundsEnabled} onChange={(v) => patch({ entrySoundsEnabled: v })} />
 
-      <h3>Per persona</h3>
+      <h3>Per persona (solo admin)</h3>
       <div className="people">
         {users
           .filter((u) => u.id !== me.id)
@@ -353,6 +366,8 @@ function SoundSettings() {
           ))}
         {users.length <= 1 && <p className="dim small">Ancora nessun altro.</p>}
       </div>
+        </>
+      )}
     </div>
   );
 }

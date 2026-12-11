@@ -83,22 +83,31 @@ export async function refreshUsers() {
 const soundById = (id: string | null) => (id ? useApp.getState().sounds.find((s) => s.id === id) : undefined);
 const userById = (id: string): PublicUser | undefined => useApp.getState().users.find((u) => u.id === id);
 
+/** solo l'admin può spegnere i suoni (decisione di Andreas): per gli altri valgono sempre accesi */
+const isAdmin = () => useApp.getState().me?.role === 'admin';
+/** volume minimo dei suoni per chi non è admin */
+export const MIN_SOUND_VOLUME = 0.2;
+export const soundVolume = () => {
+  const v = useSettings.getState().settings.soundboardVolume;
+  return isAdmin() ? v : Math.max(v, MIN_SOUND_VOLUME);
+};
+
 /** messaggio "riproduci" arrivato dal server sul data channel */
 export function onSoundMessage(m: DataMessage) {
   const st = useSettings.getState().settings;
   const app = useApp.getState();
-  if (app.deafened || !st.soundboardEnabled) return;
-  if (st.mutedSoundboardUsers.includes(m.by)) return;
-  void playFile(m.file, st.soundboardVolume);
-  app.set({ lastSound: { by: m.byName, byId: m.by, name: m.name, at: Date.now() } });
+  app.set({ lastSound: { by: m.byName, byId: m.by, name: m.name, soundId: m.soundId, at: Date.now() } });
+  if (app.deafened) return;
+  if (isAdmin() && (!st.soundboardEnabled || st.mutedSoundboardUsers.includes(m.by))) return;
+  void playFile(m.file, soundVolume());
 }
 
 /** suono d'ingresso (kind 'entry') o d'uscita ('exit') di una persona */
 export function playPresenceSound(userId: string, kind: 'entry' | 'exit') {
   const st = useSettings.getState().settings;
-  if (useApp.getState().deafened || !st.entrySoundsEnabled) return;
-  if (st.mutedEntryUsers.includes(userId)) return;
+  if (useApp.getState().deafened) return;
+  if (isAdmin() && (!st.entrySoundsEnabled || st.mutedEntryUsers.includes(userId))) return;
   const u = userById(userId);
   const s = soundById(kind === 'entry' ? (u?.entrySoundId ?? null) : (u?.exitSoundId ?? null));
-  if (s) void playFile(s.file, st.soundboardVolume);
+  if (s) void playFile(s.file, soundVolume());
 }

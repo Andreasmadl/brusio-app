@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import { Plus, Trash2, Volume1, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, Plus, Search, Trash2, Volume1, X } from 'lucide-react';
 import { LIMITS, type Sound } from '@brusio/shared';
 import { api, ApiError } from '../lib/api';
-import { playFile } from '../lib/sounds';
+import { MIN_SOUND_VOLUME, playFile, soundVolume } from '../lib/sounds';
 import { useApp, useSettings } from '../lib/store';
 
 export function Soundboard() {
@@ -10,13 +10,17 @@ export function Soundboard() {
   const channelId = useApp((s) => s.channelId);
   const connected = useApp((s) => s.conn === 'connected');
   const me = useApp((s) => s.me)!;
+  const last = useApp((s) => s.lastSound);
   const vol = useSettings((s) => s.settings.soundboardVolume);
+  const collapsed = useSettings((s) => s.settings.soundboardCollapsed ?? false);
   const patch = useSettings((s) => s.patch);
   const [cooldownUntil, setCooldownUntil] = useState(0);
   const [, tick] = useState(0);
   const [err, setErr] = useState<string | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
+  const [q, setQ] = useState('');
+  const minVol = me.role === 'admin' ? 0 : MIN_SOUND_VOLUME;
 
   const cooling = cooldownUntil > Date.now();
   useEffect(() => {
@@ -24,6 +28,22 @@ export function Soundboard() {
     const t = setTimeout(() => tick((x) => x + 1), cooldownUntil - Date.now() + 20);
     return () => clearTimeout(t);
   }, [cooldownUntil, cooling]);
+
+  // il suono che sta suonando adesso (illuminato nella griglia)
+  const playing = last?.soundId && Date.now() - last.at < (sounds.find((x) => x.id === last.soundId)?.durationMs ?? 0) ? last.soundId : null;
+  useEffect(() => {
+    if (!playing) return;
+    const ms = (sounds.find((x) => x.id === playing)?.durationMs ?? 0) - (Date.now() - (last?.at ?? 0));
+    const t = setTimeout(() => tick((x) => x + 1), Math.max(ms, 0) + 30);
+    return () => clearTimeout(t);
+  }, [playing, last, sounds]);
+
+  const list = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    return [...sounds]
+      .filter((s) => !needle || s.name.toLowerCase().includes(needle) || (s.ownerName ?? '').toLowerCase().includes(needle))
+      .sort((a, b) => a.name.localeCompare(b.name, 'it', { sensitivity: 'base' }));
+  }, [sounds, q]);
 
   async function play(s: Sound) {
     if (!channelId || cooling) return;
@@ -44,47 +64,84 @@ export function Soundboard() {
   }
 
   return (
-    <section className="soundboard">
-      <header className="row">
-        <h3>Soundboard</h3>
+    <section className={`soundboard ${collapsed ? 'collapsed' : ''}`}>
+      <header className="sb-head">
+        <button className="sb-title" onClick={() => patch({ soundboardCollapsed: !collapsed })} title={collapsed ? 'Apri la soundboard' : 'Chiudi la soundboard'}>
+          {collapsed ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+          <h3>Soundboard</h3>
+          <span className="sb-count">{sounds.length}</span>
+        </button>
+        {!collapsed && sounds.length > 8 && (
+          <label className="sb-search">
+            <Search size={14} className="dim" />
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Cerca…" aria-label="Cerca un suono" />
+            {q && (
+              <button className="icon" onClick={() => setQ('')} aria-label="Pulisci">
+                <X size={12} />
+              </button>
+            )}
+          </label>
+        )}
+        <div className="spacer" />
         <div className="sb-vol" title="Volume dei suoni (solo per te)">
           <Volume1 size={16} className="dim" />
-          <input type="range" min={0} max={1.5} step={0.05} value={vol} onChange={(e) => patch({ soundboardVolume: Number(e.target.value) })} />
-          <span className="dim small">{Math.round(vol * 100)}%</span>
+          <input
+            type="range"
+            min={minVol}
+            max={1.5}
+            step={0.05}
+            value={Math.max(vol, minVol)}
+            onChange={(e) => patch({ soundboardVolume: Number(e.target.value) })}
+          />
+          <span className="dim small sb-pct">{Math.round(Math.max(vol, minVol) * 100)}%</span>
         </div>
-        <button onClick={() => setUploadOpen(true)}>
+        <button className="sb-add" onClick={() => setUploadOpen(true)}>
           <Plus size={16} /> Carica
         </button>
       </header>
-      {err && <p className="error small">{err}</p>}
-      {sounds.length === 0 ? (
-        <p className="dim small">Ancora nessun suono: caricane uno (massimo {LIMITS.boardMaxMs / 1000} s).</p>
-      ) : (
-        <div className={`sb-grid ${cooling ? 'cooling' : ''}`}>
-          {sounds.map((s) => {
-            const canDelete = s.ownerId === me.id || me.role === 'admin';
-            return (
-              <div key={s.id} className="sb-item">
-                <button
-                  className="sb-btn"
-                  disabled={!connected || cooling}
-                  onClick={() => void play(s)}
-                  title={`${s.name} · di ${s.ownerName} · ${(s.durationMs / 1000).toFixed(1)} s`}
-                >
-                  <span className="sb-emoji">{s.emoji ?? '🔊'}</span>
-                  <span className="sb-name">{s.name}</span>
-                </button>
-                {canDelete && (
-                  <button className={`sb-del ${confirmDel === s.id ? 'confirm' : ''}`} onClick={() => void del(s)} title={confirmDel === s.id ? 'Clicca di nuovo per eliminare' : 'Elimina'}>
-                    {confirmDel === s.id ? 'Elimina?' : <Trash2 size={12} />}
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
+      {!collapsed && (
+        <>
+          {err && <p className="error small">{err}</p>}
+          {!connected && sounds.length > 0 && <p className="dim small sb-hint">Entra in un canale per far partire i suoni.</p>}
+          {sounds.length === 0 ? (
+            <p className="dim small">Ancora nessun suono: caricane uno (massimo {LIMITS.boardMaxMs / 1000} s).</p>
+          ) : list.length === 0 ? (
+            <p className="dim small">Nessun suono con «{q}».</p>
+          ) : (
+            <div className={`sb-grid ${cooling ? 'cooling' : ''}`}>
+              {list.map((s) => {
+                const canDelete = s.ownerId === me.id || me.role === 'admin';
+                const isPlaying = playing === s.id;
+                return (
+                  <div key={s.id} className={`sb-item ${isPlaying ? 'playing' : ''}`}>
+                    <button
+                      className="sb-btn"
+                      disabled={!connected || cooling}
+                      onClick={() => void play(s)}
+                      title={`${s.name} · caricato da ${s.ownerName} · ${(s.durationMs / 1000).toFixed(1)} s${isPlaying && last ? ` · fatto partire da ${last.by}` : ''}`}
+                    >
+                      <span className="sb-emoji">{s.emoji ?? '🔊'}</span>
+                      <span className="sb-name">{s.name}</span>
+                      <span className="sb-dur">{(s.durationMs / 1000).toFixed(1)} s</span>
+                    </button>
+                    {canDelete && (
+                      <button
+                        className={`sb-del ${confirmDel === s.id ? 'confirm' : ''}`}
+                        onClick={() => void del(s)}
+                        onMouseLeave={() => confirmDel === s.id && setConfirmDel(null)}
+                        title={confirmDel === s.id ? 'Clicca di nuovo per eliminare' : 'Elimina'}
+                      >
+                        {confirmDel === s.id ? 'Elimina?' : <Trash2 size={12} />}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {cooling && <div className="sb-cooldown" style={{ animationDuration: `${cooldownUntil - Date.now()}ms` }} key={cooldownUntil} />}
+        </>
       )}
-      {cooling && <div className="sb-cooldown" style={{ animationDuration: `${cooldownUntil - Date.now()}ms` }} key={cooldownUntil} />}
       {uploadOpen && <UploadDialog onClose={() => setUploadOpen(false)} />}
     </section>
   );
@@ -179,7 +236,7 @@ function UploadDialog({ onClose }: { onClose: () => void }) {
                 {done.emoji ?? '🔊'} <strong>{done.name}</strong> caricato ({(done.durationMs / 1000).toFixed(1)} s).
               </p>
               <div className="row">
-                <button onClick={() => void playFile(done.file, useSettings.getState().settings.soundboardVolume)}>Ascolta</button>
+                <button onClick={() => void playFile(done.file, soundVolume())}>Ascolta</button>
                 {done.durationMs <= LIMITS.entryMaxMs + 60 && (
                   <>
                     <button onClick={() => void useAs('entrySoundId')}>Usalo quando entro</button>
