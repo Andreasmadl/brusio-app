@@ -27,7 +27,9 @@ export async function makeToken(me: Me, channelId: string, deviceId: string): Pr
     canPublishSources: [TrackSource.MICROPHONE, TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO],
     canSubscribe: true,
     // i "riproduci suono" li manda solo il server: nessun client può fingere o fare spam
-    canPublishData: false,
+    // dati dai client: solo la segnalazione del collegamento diretto (topic brusio.p2p);
+    // i messaggi dei suoni i client li accettano SOLO dal server
+    canPublishData: true,
     // serve per l'attributo "deafened"
     canUpdateOwnMetadata: true,
   });

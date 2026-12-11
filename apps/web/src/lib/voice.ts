@@ -23,6 +23,8 @@ const supportsSinkOnContext = typeof AudioContext !== 'undefined' && 'setSinkId'
 
 let room: Room | null = null;
 let localTrack: LocalAudioTrack | null = null;
+import * as p2p from './p2p';
+
 let joinSeq = 0;
 let myPing: number | null = null;
 let pingTimer: ReturnType<typeof setInterval> | null = null;
@@ -61,7 +63,8 @@ function audioContainer() {
 
 /** cosa voglio ricevere: la voce di tutti; lo schermo (video + audio del gioco) solo di chi sto guardando */
 function wanted(pub: RemoteTrackPublication, p: RemoteParticipant) {
-  if (pub.source === Track.Source.Microphone) return true;
+  // la voce di chi è collegato in diretta arriva dal collegamento diretto, non dal server
+  if (pub.source === Track.Source.Microphone) return !p2p.isDirect(p.identity);
   if (pub.source === Track.Source.ScreenShare || pub.source === Track.Source.ScreenShareAudio) return app().watching === p.identity;
   return false;
 }
@@ -110,6 +113,7 @@ function snapshot() {
       streaming: !!screen && !screen.isMuted,
       watchers: all.filter((o) => o !== p && o.attributes[ATTR_WATCHING] === p.identity).map((o) => o.identity),
       ping: isLocal ? myPing : Number(p.attributes[ATTR_PING]) || null,
+      link: isLocal ? null : p2p.linkInfo(p.identity),
     });
   }
   // la persona che guardavo ha smesso di condividere o è uscita
@@ -129,7 +133,22 @@ function applyVolume(p: RemoteParticipant) {
 
 export function applyAllVolumes() {
   room?.remoteParticipants.forEach(applyVolume);
+  p2p.applyP2PVolumes();
 }
+
+p2p.initP2P({
+  room: () => room,
+  myId: () => room?.localParticipant.identity,
+  micTrack: () => micEngine.track ?? null,
+  myPing: () => myPing,
+  theirPing: (id) => Number(room?.remoteParticipants.get(id)?.attributes[ATTR_PING]) || null,
+  volume: (id) => (app().deafened ? 0 : (settings().userVolumes[id] ?? 1)),
+  outputDevice: () => settings().outputDeviceId || 'default',
+  changed: () => {
+    syncSubscriptions();
+    snapshot();
+  },
+});
 
 export async function join(channelId: string, takeover = false) {
   const seq = ++joinSeq;
@@ -169,14 +188,17 @@ export async function join(channelId: string, takeover = false) {
     ready = false;
     r.on(RoomEvent.ParticipantConnected, (p) => {
       applyVolume(p);
+      if (ready) p2p.addPeer(p.identity);
       if (ready) playPresenceSound(p.identity, 'entry');
       snapshot();
     })
       .on(RoomEvent.ParticipantDisconnected, (p) => {
+        p2p.removePeer(p.identity);
         if (ready) playPresenceSound(p.identity, 'exit');
         snapshot();
       })
       .on(RoomEvent.DataReceived, (payload, participant, _kind, topic) => {
+        if (participant && topic === p2p.P2P_TOPIC) return void p2p.onSignal(participant.identity, payload);
         // i suoni li manda SOLO il server: un messaggio da un partecipante si ignora
         if (participant || topic !== DATA_TOPIC) return;
         try {
@@ -247,6 +269,7 @@ export async function join(channelId: string, takeover = false) {
     myPing = null;
     pingTimer = setInterval(() => void measurePing(), 10_000);
     setTimeout(() => void measurePing(), 2_000);
+    r.remoteParticipants.forEach((p) => p2p.addPeer(p.identity));
     const me = app().me;
     if (me) playPresenceSound(me.id, 'entry');
     snapshot();
@@ -262,6 +285,7 @@ async function cleanup(conn: 'idle' | 'error', err?: string) {
   if (pingTimer) clearInterval(pingTimer);
   pingTimer = null;
   myPing = null;
+  p2p.closeAll();
   const r = room;
   room = null;
   localTrack = null;
@@ -294,6 +318,7 @@ export async function setDeafened(deafened: boolean) {
 
 export async function setOutputDevice(deviceId: string) {
   await room?.switchActiveDevice('audiooutput', deviceId).catch((e) => console.warn('uscita audio', e));
+  await p2p.applyOutput();
 }
 
 /** chiamato dal motore del microfono: aggiorna "sto parlando" per me */

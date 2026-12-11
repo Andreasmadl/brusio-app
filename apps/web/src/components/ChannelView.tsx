@@ -105,6 +105,7 @@ function Card({ p }: { p: VoiceParticipant }) {
       <div className="card-icons">
         {p.deafened ? <HeadphoneOff size={16} className="bad" /> : p.muted ? <MicOff size={16} className="bad" /> : null}
         <QualityIcon q={p.quality} />
+        {p.link && <LinkBadge link={p.link} />}
         {p.ping !== null && (
           <span
             className={`ping small ${p.ping > 120 ? 'bad' : p.ping > 60 ? 'warn' : 'dim'}`}
@@ -139,5 +140,36 @@ function Card({ p }: { p: VoiceParticipant }) {
         </div>
       )}
     </div>
+  );
+}
+
+/** come arriva la voce di questa persona: in locale, via VPN, diretta o via server */
+function LinkBadge({ link }: { link: import('../lib/p2p').LinkInfo }) {
+  if (link.state === 'prova') return null;
+  if (link.state === 'server')
+    return (
+      <span
+        className="link-badge small dim"
+        title={
+          link.rtt !== null
+            ? `Collegamento diretto possibile (${link.rtt} ms) ma il server è più veloce: si passa dal server.`
+            : 'Nessun collegamento diretto possibile: la voce passa dal server.'
+        }
+      >
+        ☁️ via server
+      </span>
+    );
+  const label = link.via === 'lan' ? '🏠 In locale' : link.via === 'vpn' ? '🔒 Via VPN' : '⚡ Diretto';
+  const title =
+    link.via === 'lan'
+      ? 'Siete sulla stessa rete: la sua voce arriva direttamente, senza passare da internet.'
+      : link.via === 'vpn'
+        ? 'La sua voce arriva per la vostra VPN (es. Tailscale): più veloce che dal server.'
+        : 'La sua voce arriva direttamente da lui via internet: più veloce che dal server.';
+  return (
+    <span className="link-badge small direct" title={title}>
+      {label}
+      {link.rtt !== null && ` · ${link.rtt} ms`}
+    </span>
   );
 }

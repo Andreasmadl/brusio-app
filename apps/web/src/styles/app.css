@@ -243,3 +243,4 @@ a.button:hover { filter: brightness(1.1); }
   .stage video { max-height: 40dvh; }
 }
 .ping { font-variant-numeric: tabular-nums; } .warn { color: var(--accent); }
+.link-badge { font-variant-numeric: tabular-nums; white-space: nowrap; } .link-badge.direct { color: var(--ok, #2dd4bf); font-weight: 600; }

@@ -76,6 +76,8 @@ export interface VoiceParticipant {
   watchers: string[];
   /** ping verso il server in ms (null = non ancora misurato) */
   ping: number | null;
+  /** collegamento diretto con questa persona (null = nessuno / sono io) */
+  link: import('./p2p').LinkInfo | null;
 }
 
 export type ConnState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error';
