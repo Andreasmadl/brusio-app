@@ -65,6 +65,8 @@ function checkCooldown(userId: string, durationMs: number): number {
   return 0;
 }
 const cooldownFor = (durationMs: number) => Math.max(LIMITS.cooldownMs, durationMs);
+/** attesa tra un suono e l'altro: SPENTA per ora (si spamma a volontà); poi la decideranno i permessi */
+const COOLDOWN_ON = false;
 
 const cleanName = (s: unknown) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 32);
 const cleanEmoji = (s: unknown) => {
@@ -188,7 +190,8 @@ export async function soundRoutes(app: FastifyInstance) {
   // suona per tutti nel canale: controllo cooldown qui, poi messaggio sul data channel di LiveKit
   app.post<{ Params: { id: string }; Body: { soundId?: string } }>(
     '/api/channels/:id/play',
-    { preHandler: requireUser, config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+    // solo un freno contro script impazziti (10 al secondo), non contro lo spam delle persone
+    { preHandler: requireUser, config: { rateLimit: { max: 600, timeWindow: '1 minute' } } },
     async (req, reply) => {
       const me = req.user!;
       const s = getSound(String(req.body?.soundId ?? ''));
@@ -199,11 +202,12 @@ export async function soundRoutes(app: FastifyInstance) {
       } catch {
         return reply.code(403).send({ error: 'non_nel_canale', message: 'Entra nel canale per suonare' });
       }
-      const wait = checkCooldown(me.id, s.duration_ms);
+      // per ora niente attesa (decisione di Andreas): tornerà con i permessi per gruppo
+      const wait = COOLDOWN_ON ? checkCooldown(me.id, s.duration_ms) : 0;
       if (wait > 0) return reply.code(429).send({ error: 'cooldown', retryAfterMs: wait });
       const msg: DataMessage = { t: 'sound', soundId: s.id, file: `${s.file_hash}.ogg`, by: me.id, byName: me.displayName, name: s.name };
       await roomService.sendData(room, new TextEncoder().encode(JSON.stringify(msg)), DataPacket_Kind.RELIABLE, { topic: DATA_TOPIC });
-      return { ok: true, cooldownMs: cooldownFor(s.duration_ms) };
+      return { ok: true, cooldownMs: COOLDOWN_ON ? cooldownFor(s.duration_ms) : 0 };
     },
   );
 }
