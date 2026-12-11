@@ -265,13 +265,22 @@ async function evaluate(p: Peer) {
     }
   });
   if (rtt === null) return;
-  const local = localId ? (stats.get(localId) as { address?: string; networkType?: string } | undefined) : undefined;
-  const addr = local?.address ?? '';
-  const remote = remoteId ? (stats.get(remoteId) as { address?: string } | undefined) : undefined;
+  type Cand = { address?: string; ip?: string; networkType?: string; candidateType?: string };
+  const local = localId ? (stats.get(localId) as Cand | undefined) : undefined;
+  const remote = remoteId ? (stats.get(remoteId) as Cand | undefined) : undefined;
+  // Safari chiama il campo «ip» invece di «address», e a volte nasconde l'indirizzo dietro un nome «.local»
+  const addr = (local?.address ?? local?.ip ?? '').toLowerCase();
+  const raddr = (remote?.address ?? remote?.ip ?? '').toLowerCase();
+  const isVpn = (a: string) => isCgnatV4(a) || a.startsWith('fd7a:115c:a1e0');
+  const isLan = (a: string) => isPrivateV4(a) || /^f[cd]/.test(a) || /^fe80/.test(a) || a.endsWith('.local');
   const via: LinkVia =
-    local?.networkType === 'vpn' || isCgnatV4(addr) || addr.toLowerCase().startsWith('fd7a:115c:a1e0')
+    local?.networkType === 'vpn' || isVpn(addr) || isVpn(raddr)
       ? 'vpn'
-      : isPrivateV4(addr) || /^f[cde]/i.test(addr) || sameV6Net(addr, remote?.address ?? '')
+      : isLan(addr) ||
+          isLan(raddr) ||
+          sameV6Net(addr, raddr) ||
+          // tutti e due indirizzi delle schede (niente server in mezzo) e pochi ms: siete nella stessa casa
+          (local?.candidateType === 'host' && remote?.candidateType === 'host' && rtt <= 5)
         ? 'lan'
         : 'diretto';
 
