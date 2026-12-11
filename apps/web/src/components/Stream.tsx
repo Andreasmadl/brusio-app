@@ -1,6 +1,6 @@
 // Condivisione schermo: pulsante per condividere, «Guarda» sulle schede, riquadro dello stream.
 import { useEffect, useRef, useState } from 'react';
-import { Maximize, MonitorUp, MonitorX, Volume2, X } from 'lucide-react';
+import { ExternalLink, Maximize, Minimize, MonitorUp, MonitorX, Volume2, X } from 'lucide-react';
 import { useApp, useSettings } from '../lib/store';
 import { applyAllVolumes, canShareScreen, screenTrack, startSharing, stopSharing, stopWatching } from '../lib/voice';
 import { directStream, directStreamStats } from '../lib/p2p';
@@ -65,6 +65,63 @@ export function ShareButton() {
   );
 }
 
+// ── schermo intero (anche Safari, che usa ancora i nomi con «webkit») ────────
+type FsDoc = Document & { webkitFullscreenElement?: Element | null; webkitExitFullscreen?: () => Promise<void> | void };
+type FsEl = HTMLElement & { webkitRequestFullscreen?: () => Promise<void> | void };
+const fsElement = (d: Document = document) => d.fullscreenElement ?? (d as FsDoc).webkitFullscreenElement ?? null;
+function toggleFullscreen(el: HTMLElement | null, d: Document = document) {
+  if (fsElement(d)) {
+    const fd = d as FsDoc;
+    void (d.exitFullscreen ? d.exitFullscreen() : fd.webkitExitFullscreen?.())?.catch?.(() => {});
+    return;
+  }
+  if (!el) return;
+  const fe = el as FsEl;
+  void (el.requestFullscreen ? el.requestFullscreen() : fe.webkitRequestFullscreen?.())?.catch?.(() => {});
+}
+function useIsFullscreen() {
+  const [fs, setFs] = useState(false);
+  useEffect(() => {
+    const on = () => setFs(!!fsElement());
+    document.addEventListener('fullscreenchange', on);
+    document.addEventListener('webkitfullscreenchange', on);
+    return () => {
+      document.removeEventListener('fullscreenchange', on);
+      document.removeEventListener('webkitfullscreenchange', on);
+    };
+  }, []);
+  return fs;
+}
+
+// ── finestra separata per lo stream (da spostare su un altro schermo) ────────
+/** apre (o riusa) la finestra dello stream e ci mette dentro un <video>; null se il browser blocca i popup */
+function openStreamWindow(title: string): { win: Window; video: HTMLVideoElement } | null {
+  const win = window.open('', 'brusio-stream', 'popup=yes,width=1280,height=760');
+  if (!win) return null;
+  const d = win.document;
+  d.title = `${title} · Brusio`;
+  d.body.replaceChildren();
+  const style = d.createElement('style');
+  style.textContent = `html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:default}
+video{width:100%;height:100%;object-fit:contain;display:block;background:#000}
+.hint{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);color:#cfd5e1;font:13px system-ui,sans-serif;
+background:#0009;padding:6px 12px;border-radius:14px;transition:opacity .6s}`;
+  d.head.replaceChildren(style);
+  const video = d.createElement('video');
+  video.autoplay = true;
+  video.playsInline = true;
+  video.muted = true; // l'audio resta nella finestra principale (col suo volume)
+  video.addEventListener('dblclick', () => toggleFullscreen(d.documentElement, d));
+  video.addEventListener('pause', () => void video.play().catch(() => {}));
+  const hint = d.createElement('div');
+  hint.className = 'hint';
+  hint.textContent = 'Doppio clic: schermo intero · spostala su un altro schermo trascinandola';
+  setTimeout(() => (hint.style.opacity = '0'), 4000);
+  d.body.append(video, hint);
+  win.focus();
+  return { win, video };
+}
+
 /** riquadro grande con lo schermo di chi sto guardando */
 export function StreamStage() {
   const watching = useApp((s) => s.watching);
@@ -78,6 +135,27 @@ export function StreamStage() {
   const deafened = useApp((s) => s.deafened);
   const direct = watching ? directStream(watching) : null;
   const track = watching && !direct ? screenTrack(watching) : undefined;
+  const isFs = useIsFullscreen();
+
+  // finestra separata: il video si vede lì, qui resta solo l'audio
+  const [popup, setPopup] = useState<{ win: Window; video: HTMLVideoElement } | null>(null);
+  useEffect(() => {
+    if (!popup) return;
+    const src = direct ?? (track?.mediaStreamTrack ? new MediaStream([track.mediaStreamTrack]) : null);
+    popup.video.srcObject = src;
+    if (src) void popup.video.play().catch(() => {});
+  }, [popup, direct, track]);
+  useEffect(() => {
+    if (!popup) return;
+    // chiusa dall'utente → il video torna qui
+    const id = setInterval(() => popup.win.closed && setPopup(null), 500);
+    return () => clearInterval(id);
+  }, [popup]);
+  // smetto di guardare (o cambio persona) → chiudo la finestra
+  useEffect(() => () => popup?.win.close(), [popup, watching]);
+  useEffect(() => {
+    if (popup) popup.win.document.title = `${name} · Brusio`;
+  }, [popup, name]);
 
   useEffect(() => {
     const el = videoRef.current;
@@ -160,21 +238,52 @@ export function StreamStage() {
             applyAllVolumes();
           }}
         />
-        <button className="icon" title="Schermo intero" onClick={() => void boxRef.current?.requestFullscreen().catch(() => {})}>
-          <Maximize size={16} />
+        <button
+          className="icon"
+          title={popup ? 'Riporta lo stream qui' : 'Apri in una finestra separata (per spostarla su un altro schermo)'}
+          onClick={() => {
+            if (popup) return void popup.win.close();
+            const w = openStreamWindow(name);
+            if (w) setPopup(w);
+            else alertPopup();
+          }}
+        >
+          <ExternalLink size={16} />
+        </button>
+        <button
+          className="icon"
+          title={isFs ? 'Esci dallo schermo intero' : 'Schermo intero'}
+          onClick={() => toggleFullscreen(boxRef.current)}
+        >
+          {isFs ? <Minimize size={16} /> : <Maximize size={16} />}
         </button>
         <button className="icon" title="Smetti di guardare" onClick={() => void stopWatching()}>
           <X size={16} />
         </button>
       </div>
+      {popup && (
+        <div className="stage-popped dim small">
+          Lo stream è in una finestra separata.{' '}
+          <button className="link" onClick={() => popup.win.close()}>
+            Riportalo qui
+          </button>
+        </div>
+      )}
       <video
         ref={videoRef}
         autoPlay
         playsInline
         muted
+        // con la finestra separata il video qui si nasconde ma continua (porta l'audio del gioco in diretto)
+        style={popup ? { display: 'none' } : undefined}
         // Safari ferma il video uscendo dallo schermo intero: è una diretta, si riparte subito
         onPause={(e) => void e.currentTarget.play().catch(() => {})}
-        onDoubleClick={() => void boxRef.current?.requestFullscreen().catch(() => {})} />
+        onDoubleClick={() => toggleFullscreen(boxRef.current)}
+      />
     </section>
   );
+}
+
+function alertPopup() {
+  useApp.getState().set({ notice: 'Il browser ha bloccato la finestra: consenti i popup per brusio.andreasmadl.com e riprova.' });
 }
