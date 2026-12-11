@@ -120,7 +120,8 @@ export function StreamStage() {
         const now = s.timestamp as number;
         const kbps = last ? ((s.bytesReceived - last.bytes) * 8) / (now - last.t) : 0;
         last = { bytes: s.bytesReceived, t: now };
-        line = `${s.frameWidth ?? '?'}×${s.frameHeight ?? '?'} · ${Math.round(s.framesPerSecond ?? 0)} fps · ${(kbps / 1000).toFixed(1)} Mbit/s`;
+        const codec = (report.get(s.codecId) as { mimeType?: string } | undefined)?.mimeType?.replace('video/', '') ?? '';
+        line = `${codec ? codec + ' · ' : ''}${s.frameWidth ?? '?'}×${s.frameHeight ?? '?'} · ${Math.round(s.framesPerSecond ?? 0)} fps · ${(kbps / 1000).toFixed(1)} Mbit/s`;
       });
       setStats(line);
     }, 2000);

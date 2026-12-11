@@ -377,10 +377,39 @@ export const directStream = (id: string): MediaStream | null => (inStream?.id ==
 /** sto guardando (o provando a guardare) in diretto: lo schermo dal server non si riceve */
 export const isStreamDirect = (id: string) => inStream?.id === id;
 
-/** prova a guardare in diretto; false = guardare via server */
+/** persone con cui lo stream diretto è già fallito (per questa visione): niente nuovi tentativi */
+const streamFailed = new Set<string>();
+/** durante watchStream/unwatchStream non si rientra da maybeUpgradeStream */
+let switching = false;
+
+/** clic su «Guarda»: prova il diretto se la sua voce arriva già in diretto; false = per ora via server */
 export function watchStream(id: string): boolean {
+  switching = true;
+  try {
+    if (inStream) closeIn(true);
+    streamFailed.delete(id);
+    if (!isDirect(id)) {
+      diag(`guardo ${id} via server: collegamento ${linkInfo(id)?.state ?? 'assente'}, per ora`);
+      return false;
+    }
+    return openIn(id);
+  } finally {
+    switching = false;
+  }
+}
+
+/**
+ * Sto guardando via server ma ora il collegamento diretto c'è (es. ho cliccato «Guarda» appena entrato,
+ * prima che il diretto fosse pronto): passo al diretto. Chiamata a ogni cambiamento.
+ */
+export function maybeUpgradeStream(id: string) {
+  if (switching || inStream?.id === id || streamFailed.has(id) || !isDirect(id)) return;
+  diag(`passo al diretto con ${id} durante la visione`);
+  openIn(id);
+}
+
+function openIn(id: string): boolean {
   if (inStream) closeIn(true);
-  if (!isDirect(id)) return false;
   const pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
   const s: InStream = { id, pc, stream: null, pendingIce: [], timer: null, ok: false };
   inStream = s;
@@ -412,6 +441,7 @@ export function watchStream(id: string): boolean {
 
 function fallback(s: InStream, why: string) {
   if (inStream !== s) return;
+  streamFailed.add(s.id);
   diag(`stream da ${s.id} via server: ${why}`);
   closeIn(true);
   host?.streamFallback(s.id);
@@ -419,7 +449,13 @@ function fallback(s: InStream, why: string) {
 
 /** smetto di guardare in diretto */
 export function unwatchStream() {
-  if (inStream) closeIn(true);
+  switching = true;
+  try {
+    streamFailed.clear();
+    if (inStream) closeIn(true);
+  } finally {
+    switching = false;
+  }
 }
 
 function closeIn(notify: boolean) {
@@ -465,10 +501,11 @@ async function startOut(id: string) {
     if (pc.connectionState === 'failed' || pc.connectionState === 'closed') closeOut(id);
   };
   const vt = pc.addTransceiver(tr.video, { direction: 'sendonly' });
-  // H.264 per primo: quasi sempre codificato dalla scheda video
+  // H.265 per primo (stessa qualità con circa metà banda), poi H.264: tutti e due codificati dalla scheda video.
+  // Se chi guarda non decodifica H.265, la negoziazione sceglie da sola H.264.
   const caps = RTCRtpSender.getCapabilities?.('video')?.codecs ?? [];
-  const h264 = caps.filter((c) => c.mimeType === 'video/H264');
-  if (h264.length) vt.setCodecPreferences([...h264, ...caps.filter((c) => c.mimeType !== 'video/H264')]);
+  const rank = (m: string) => (m === 'video/H265' ? 0 : m === 'video/H264' ? 1 : 2);
+  if (caps.length) vt.setCodecPreferences([...caps].sort((a, b) => rank(a.mimeType) - rank(b.mimeType)));
   if (tr.audio) pc.addTransceiver(tr.audio, { direction: 'sendonly' });
   try {
     const offer = await pc.createOffer();
@@ -513,7 +550,7 @@ async function onStreamSignal(from: string, msg: Signal) {
       // scenderebbe a 640×360 (le righe SDP finiscono con \r\n: niente $ nella regex)
       const sdp = opusHq(
         msg.sdp.replace(
-          /^(a=fmtp:\d+ [^\r\n]*packetization-mode[^\r\n]*)/gm,
+          /^(a=fmtp:\d+ [^\r\n]*(?:packetization-mode|tx-mode)[^\r\n]*)/gm,
           '$1;x-google-start-bitrate=6000;x-google-min-bitrate=2000',
         ),
         true,

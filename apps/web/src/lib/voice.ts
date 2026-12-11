@@ -149,6 +149,8 @@ p2p.initP2P({
   volume: (id) => (app().deafened ? 0 : (settings().userVolumes[id] ?? 1)),
   outputDevice: () => settings().outputDeviceId || 'default',
   changed: () => {
+    const w = app().watching;
+    if (w) p2p.maybeUpgradeStream(w);
     syncSubscriptions();
     snapshot();
   },
