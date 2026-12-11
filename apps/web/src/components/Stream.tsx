@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Maximize, MonitorUp, MonitorX, Volume2, X } from 'lucide-react';
 import { useApp, useSettings, type StreamQuality } from '../lib/store';
 import { applyAllVolumes, canShareScreen, screenTrack, startSharing, STREAM_QUALITY, stopSharing, stopWatching } from '../lib/voice';
+import { directStream } from '../lib/p2p';
 import { useName } from '../lib/names';
 
 /** pulsante nella barra della voce */
@@ -80,16 +81,34 @@ export function StreamStage() {
   const patch = useSettings((s) => s.patch);
   const boxRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const track = watching ? screenTrack(watching) : undefined;
+  const deafened = useApp((s) => s.deafened);
+  const direct = watching ? directStream(watching) : null;
+  const track = watching && !direct ? screenTrack(watching) : undefined;
 
   useEffect(() => {
     const el = videoRef.current;
-    if (!track || !el) return;
+    if (!el) return;
+    if (direct) {
+      // in diretto: video e audio del gioco nello stesso elemento
+      el.srcObject = direct;
+      el.muted = false;
+      void el.play().catch(() => {});
+      return () => {
+        el.srcObject = null;
+        el.muted = true;
+      };
+    }
+    if (!track) return;
     track.attach(el);
     return () => {
       track.detach(el);
     };
-  }, [track]);
+  }, [track, direct]);
+
+  useEffect(() => {
+    const el = videoRef.current;
+    if (el && direct) el.volume = deafened ? 0 : Math.min(volume, 1);
+  }, [direct, volume, deafened]);
 
   if (!watching || !p) return null;
   return (
@@ -97,7 +116,17 @@ export function StreamStage() {
       <div className="stage-bar">
         <span className="live-dot" />
         <strong>{name}</strong>
-        <span className="dim small">{track ? 'in diretta' : 'collegamento allo stream…'}</span>
+        <span className="dim small">
+          {direct
+            ? p.link?.via === 'lan'
+              ? '🏠 in locale'
+              : p.link?.via === 'vpn'
+                ? '🔒 via VPN'
+                : '⚡ in diretto'
+            : track
+              ? '☁️ via server'
+              : 'collegamento allo stream…'}
+        </span>
         <div className="spacer" />
         <Volume2 size={16} className="dim" />
         <input

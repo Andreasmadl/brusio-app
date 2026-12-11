@@ -65,7 +65,9 @@ function audioContainer() {
 function wanted(pub: RemoteTrackPublication, p: RemoteParticipant) {
   // la voce di chi è collegato in diretta arriva dal collegamento diretto, non dal server
   if (pub.source === Track.Source.Microphone) return !p2p.isDirect(p.identity);
-  if (pub.source === Track.Source.ScreenShare || pub.source === Track.Source.ScreenShareAudio) return app().watching === p.identity;
+  // lo schermo: solo di chi sto guardando, e solo se non lo ricevo già in diretto
+  if (pub.source === Track.Source.ScreenShare || pub.source === Track.Source.ScreenShareAudio)
+    return app().watching === p.identity && !p2p.isStreamDirect(p.identity);
   return false;
 }
 
@@ -145,6 +147,20 @@ p2p.initP2P({
   volume: (id) => (app().deafened ? 0 : (settings().userVolumes[id] ?? 1)),
   outputDevice: () => settings().outputDeviceId || 'default',
   changed: () => {
+    syncSubscriptions();
+    snapshot();
+  },
+  screenTracks: () => {
+    const lp = room?.localParticipant;
+    const q = STREAM_QUALITY[settings().streamQuality] ?? STREAM_QUALITY.fluido;
+    return {
+      video: lp?.getTrackPublication(Track.Source.ScreenShare)?.track?.mediaStreamTrack ?? null,
+      audio: lp?.getTrackPublication(Track.Source.ScreenShareAudio)?.track?.mediaStreamTrack ?? null,
+      kbps: q.kbps,
+      fps: q.fps,
+    };
+  },
+  streamFallback: () => {
     syncSubscriptions();
     snapshot();
   },
@@ -368,6 +384,7 @@ export async function startSharing(): Promise<void> {
 }
 
 export async function stopSharing(): Promise<void> {
+  p2p.stopAllOutStreams();
   await room?.localParticipant.setScreenShareEnabled(false).catch(() => {});
   app().set({ sharing: false });
   snapshot();
@@ -376,6 +393,7 @@ export async function stopSharing(): Promise<void> {
 export async function watch(identity: string): Promise<void> {
   if (!room) return;
   app().set({ watching: identity });
+  p2p.watchStream(identity); // in diretto se conviene; altrimenti (o se non riesce) via server
   syncSubscriptions();
   await room.localParticipant.setAttributes({ [ATTR_WATCHING]: identity }).catch(() => {});
   snapshot();
@@ -383,6 +401,7 @@ export async function watch(identity: string): Promise<void> {
 
 export async function stopWatching(): Promise<void> {
   if (!app().watching) return;
+  p2p.unwatchStream();
   app().set({ watching: null });
   syncSubscriptions();
   await room?.localParticipant.setAttributes({ [ATTR_WATCHING]: '' }).catch(() => {});

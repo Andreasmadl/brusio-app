@@ -21,7 +21,17 @@ export interface LinkInfo {
   rtt: number | null;
 }
 
-type Signal = { t: 'offer' | 'answer'; sdp: string } | { t: 'ice'; c: RTCIceCandidateInit } | { t: 'bye' };
+type Signal =
+  | { t: 'offer' | 'answer'; sdp: string }
+  | { t: 'ice'; c: RTCIceCandidateInit }
+  | { t: 'bye' }
+  // stream dello schermo in diretto: w = voglio guardarti, so/sa = offerta/risposta, si = candidati,
+  // su = smetto di guardare (dallo spettatore) o non trasmetto più (da chi trasmette)
+  | { t: 'sw' }
+  | { t: 'so' | 'sa'; sdp: string }
+  // o = 1: il messaggio viene da chi trasmette (serve se due persone si guardano a vicenda)
+  | { t: 'si'; c: RTCIceCandidateInit; o?: 1 }
+  | { t: 'su'; o?: 1 };
 
 interface Peer {
   id: string;
@@ -45,6 +55,10 @@ export interface P2PHost {
   volume: (id: string) => number;
   outputDevice: () => string;
   changed: () => void;
+  /** le mie tracce di condivisione schermo (video, audio del gioco), se sto trasmettendo */
+  screenTracks: () => { video: MediaStreamTrack | null; audio: MediaStreamTrack | null; kbps: number; fps: number };
+  /** lo stream diretto non è riuscito: guardare via server */
+  streamFallback: (id: string) => void;
 }
 
 const CONNECT_TIMEOUT = 8_000;
@@ -96,6 +110,8 @@ export function addPeer(id: string) {
 }
 
 export function removePeer(id: string, notify = false) {
+  closeOut(id);
+  if (inStream?.id === id) closeIn(false);
   const p = peers.get(id);
   if (!p) return;
   if (notify) void send(id, { t: 'bye' });
@@ -114,6 +130,8 @@ export function removePeer(id: string, notify = false) {
 
 export function closeAll() {
   for (const id of [...peers.keys()]) removePeer(id);
+  for (const id of [...outStreams.keys()]) closeOut(id);
+  if (inStream) closeIn(false);
   void ctx?.close().catch(() => {});
   ctx = null;
 }
@@ -250,6 +268,7 @@ export async function onSignal(from: string, raw: Uint8Array) {
     return;
   }
   if (msg.t === 'bye') return removePeer(from);
+  if (msg.t === 'sw' || msg.t === 'so' || msg.t === 'sa' || msg.t === 'si' || msg.t === 'su') return onStreamSignal(from, msg);
   let p = peers.get(from);
   try {
     if (msg.t === 'offer') {
@@ -299,4 +318,165 @@ async function start(id: string, initiator: boolean) {
 export function refreshMic() {
   const mic = host?.micTrack() ?? null;
   peers.forEach((p) => p.pc.getSenders().forEach((s) => void s.replaceTrack(mic).catch(() => {})));
+}
+
+// ── stream dello schermo in diretto ───────────────────────────────────────────
+// Si prova SOLO se la voce di quella persona arriva già in diretta (quindi la via diretta è più veloce).
+// Chi trasmette apre una connessione apposta per ogni spettatore diretto; gli altri guardano via server.
+
+interface InStream {
+  id: string;
+  pc: RTCPeerConnection;
+  stream: MediaStream | null;
+  pendingIce: RTCIceCandidateInit[];
+  timer: ReturnType<typeof setTimeout> | null;
+  ok: boolean;
+}
+let inStream: InStream | null = null;
+const outStreams = new Map<string, { pc: RTCPeerConnection; pendingIce: RTCIceCandidateInit[] }>();
+
+/** stream che sto ricevendo in diretto da questa persona (null = non in diretto, o non ancora arrivato) */
+export const directStream = (id: string): MediaStream | null => (inStream?.id === id && inStream.ok ? inStream.stream : null);
+/** sto guardando (o provando a guardare) in diretto: lo schermo dal server non si riceve */
+export const isStreamDirect = (id: string) => inStream?.id === id;
+
+/** prova a guardare in diretto; false = guardare via server */
+export function watchStream(id: string): boolean {
+  if (inStream) closeIn(true);
+  if (!isDirect(id)) return false;
+  const pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
+  const s: InStream = { id, pc, stream: null, pendingIce: [], timer: null, ok: false };
+  inStream = s;
+  pc.onicecandidate = (e) => e.candidate && void send(id, { t: 'si', c: e.candidate.toJSON() });
+  pc.ontrack = (e) => {
+    s.stream ??= new MediaStream();
+    s.stream.addTrack(e.track);
+    host?.changed();
+  };
+  pc.onconnectionstatechange = () => {
+    if (inStream !== s) return;
+    if (pc.connectionState === 'connected') {
+      s.ok = true;
+      if (s.timer) clearTimeout(s.timer);
+      s.timer = null;
+      host?.changed();
+    } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
+      fallback(s);
+    }
+  };
+  s.timer = setTimeout(() => {
+    if (inStream === s && !s.ok) fallback(s);
+  }, CONNECT_TIMEOUT);
+  void send(id, { t: 'sw' });
+  host?.changed();
+  return true;
+}
+
+function fallback(s: InStream) {
+  if (inStream !== s) return;
+  closeIn(true);
+  host?.streamFallback(s.id);
+}
+
+/** smetto di guardare in diretto */
+export function unwatchStream() {
+  if (inStream) closeIn(true);
+}
+
+function closeIn(notify: boolean) {
+  const s = inStream;
+  if (!s) return;
+  inStream = null;
+  if (s.timer) clearTimeout(s.timer);
+  if (notify) void send(s.id, { t: 'su' });
+  s.pc.close();
+  s.stream?.getTracks().forEach((t) => t.stop());
+  host?.changed();
+}
+
+function closeOut(id: string, notify = false) {
+  const o = outStreams.get(id);
+  if (!o) return;
+  outStreams.delete(id);
+  if (notify) void send(id, { t: 'su', o: 1 });
+  o.pc.close();
+}
+
+/** ho smesso di trasmettere: chiudo tutti gli stream diretti */
+export function stopAllOutStreams() {
+  for (const id of [...outStreams.keys()]) closeOut(id, true);
+}
+
+/** chi guarda in diretto il mio schermo */
+export const directWatchers = () => [...outStreams.keys()];
+
+async function startOut(id: string) {
+  closeOut(id);
+  const tr = host?.screenTracks();
+  if (!tr?.video || !isDirect(id)) return void send(id, { t: 'su', o: 1 }); // non posso: lui guarderà via server
+  const pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
+  const o = { pc, pendingIce: [] as RTCIceCandidateInit[] };
+  outStreams.set(id, o);
+  pc.onicecandidate = (e) => e.candidate && void send(id, { t: 'si', c: e.candidate.toJSON(), o: 1 });
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'failed' || pc.connectionState === 'closed') closeOut(id);
+  };
+  const vt = pc.addTransceiver(tr.video, { direction: 'sendonly' });
+  // H.264 per primo: quasi sempre codificato dalla scheda video
+  const caps = RTCRtpSender.getCapabilities?.('video')?.codecs ?? [];
+  const h264 = caps.filter((c) => c.mimeType === 'video/H264');
+  if (h264.length) vt.setCodecPreferences([...h264, ...caps.filter((c) => c.mimeType !== 'video/H264')]);
+  if (tr.audio) pc.addTransceiver(tr.audio, { direction: 'sendonly' });
+  try {
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    const params = vt.sender.getParameters();
+    params.encodings = [{ ...(params.encodings?.[0] ?? {}), maxBitrate: tr.kbps * 1000, maxFramerate: tr.fps }];
+    (params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference = 'maintain-framerate';
+    await vt.sender.setParameters(params).catch(() => {});
+    await send(id, { t: 'so', sdp: offer.sdp ?? '' });
+  } catch (e) {
+    console.warn('stream diretto', e);
+    closeOut(id, true);
+  }
+}
+
+async function onStreamSignal(from: string, msg: Signal) {
+  try {
+    if (msg.t === 'sw') return void (await startOut(from));
+    if (msg.t !== 'so' && msg.t !== 'sa' && msg.t !== 'si' && msg.t !== 'su') return;
+    if (msg.t === 'su') {
+      // da chi trasmette: non trasmette più in diretto → via server; dallo spettatore: smette di guardare
+      if (msg.o) {
+        if (inStream?.id === from) fallback(inStream);
+      } else closeOut(from);
+      return;
+    }
+    if (msg.t === 'so' && inStream?.id === from) {
+      const pc = inStream.pc;
+      await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
+      for (const c of inStream.pendingIce.splice(0)) await pc.addIceCandidate(c).catch(() => {});
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await send(from, { t: 'sa', sdp: answer.sdp ?? '' });
+      return;
+    }
+    if (msg.t === 'sa') {
+      const o = outStreams.get(from);
+      if (!o) return;
+      await o.pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+      for (const c of o.pendingIce.splice(0)) await o.pc.addIceCandidate(c).catch(() => {});
+      return;
+    }
+    if (msg.t === 'si') {
+      const target = msg.o ? (inStream?.id === from ? inStream : null) : outStreams.get(from);
+      if (!target) return;
+      if (target.pc.remoteDescription) await target.pc.addIceCandidate(msg.c).catch(() => {});
+      else target.pendingIce.push(msg.c);
+    }
+  } catch (e) {
+    console.warn('stream diretto', from, e);
+    if (inStream?.id === from) fallback(inStream);
+    closeOut(from, true);
+  }
 }
