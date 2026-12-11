@@ -221,6 +221,19 @@ function setState(p: Peer, state: LinkState, via: LinkVia | null = p.info.via, r
 }
 
 const isPrivateV4 = (a: string) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.)/.test(a);
+/** due IPv6 pubblici della stessa rete di casa (stesso /64): il traffico resta in casa */
+const v6net = (a: string) => {
+  if (!a.includes(':')) return null;
+  const [head = '', tail = ''] = a.toLowerCase().split('::');
+  const parts = head.split(':').filter(Boolean);
+  if (parts.length < 4 && tail === '' && !a.includes('::')) return null;
+  while (parts.length < 4) parts.push('0');
+  return parts.slice(0, 4).map((x) => x.padStart(4, '0')).join(':');
+};
+const sameV6Net = (a: string, b: string) => {
+  const x = v6net(a);
+  return !!x && x === v6net(b);
+};
 const isCgnatV4 = (a: string) => {
   const m = /^100\.(\d+)\./.exec(a);
   return !!m && Number(m[1]) >= 64 && Number(m[1]) <= 127;
@@ -233,19 +246,22 @@ async function evaluate(p: Peer) {
   if (!stats) return;
   let rtt: number | null = null;
   let localId: string | undefined;
+  let remoteId: string | undefined;
   stats.forEach((s) => {
     if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') {
       if (typeof s.currentRoundTripTime === 'number') rtt = Math.round(s.currentRoundTripTime * 1000);
       localId = s.localCandidateId;
+      remoteId = s.remoteCandidateId;
     }
   });
   if (rtt === null) return;
   const local = localId ? (stats.get(localId) as { address?: string; networkType?: string } | undefined) : undefined;
   const addr = local?.address ?? '';
+  const remote = remoteId ? (stats.get(remoteId) as { address?: string } | undefined) : undefined;
   const via: LinkVia =
     local?.networkType === 'vpn' || isCgnatV4(addr) || addr.toLowerCase().startsWith('fd7a:115c:a1e0')
       ? 'vpn'
-      : isPrivateV4(addr) || /^f[cde]/i.test(addr)
+      : isPrivateV4(addr) || /^f[cde]/i.test(addr) || sameV6Net(addr, remote?.address ?? '')
         ? 'lan'
         : 'diretto';
 
@@ -477,7 +493,12 @@ async function onStreamSignal(from: string, msg: Signal) {
       const o = outStreams.get(from);
       if (!o) return;
       // partenza a 4 Mbit/s invece dei ~300 kbit/s standard: niente immagine sgranata nei primi secondi
-      const sdp = msg.sdp.replace(/^(a=fmtp:\d+ [^\r\n]*packetization-mode[^\r\n]*)$/gm, '$1;x-google-start-bitrate=4000');
+      // e mai sotto i 2 Mbit/s: con lo schermo fermo la stima della banda non sale da sola e Chrome
+      // scenderebbe a 640×360 (le righe SDP finiscono con \r\n: niente $ nella regex)
+      const sdp = msg.sdp.replace(
+        /^(a=fmtp:\d+ [^\r\n]*packetization-mode[^\r\n]*)/gm,
+        '$1;x-google-start-bitrate=4000;x-google-min-bitrate=2000',
+      );
       await o.pc.setRemoteDescription({ type: 'answer', sdp });
       for (const c of o.pendingIce.splice(0)) await o.pc.addIceCandidate(c).catch(() => {});
       return;
