@@ -56,7 +56,13 @@ export interface P2PHost {
   outputDevice: () => string;
   changed: () => void;
   /** le mie tracce di condivisione schermo (video, audio del gioco), se sto trasmettendo */
-  screenTracks: () => { video: MediaStreamTrack | null; audio: MediaStreamTrack | null; kbps: number; fps: number };
+  screenTracks: () => {
+    video: MediaStreamTrack | null;
+    audio: MediaStreamTrack | null;
+    kbps: number;
+    fps: number;
+    keep: RTCDegradationPreference;
+  };
   /** lo stream diretto non è riuscito: guardare via server */
   streamFallback: (id: string) => void;
 }
@@ -335,6 +341,11 @@ interface InStream {
 let inStream: InStream | null = null;
 const outStreams = new Map<string, { pc: RTCPeerConnection; pendingIce: RTCIceCandidateInit[] }>();
 
+/** statistiche dello stream che sto guardando in diretto (per la riga sotto al nome) */
+export async function directStreamStats(): Promise<RTCStatsReport | null> {
+  return (inStream?.ok && (await inStream.pc.getStats().catch(() => null))) || null;
+}
+
 /** stream che sto ricevendo in diretto da questa persona (null = non in diretto, o non ancora arrivato) */
 export const directStream = (id: string): MediaStream | null => (inStream?.id === id && inStream.ok ? inStream.stream : null);
 /** sto guardando (o provando a guardare) in diretto: lo schermo dal server non si riceve */
@@ -431,8 +442,9 @@ async function startOut(id: string) {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     const params = vt.sender.getParameters();
-    params.encodings = [{ ...(params.encodings?.[0] ?? {}), maxBitrate: tr.kbps * 1000, maxFramerate: tr.fps }];
-    (params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference = 'maintain-framerate';
+    // in diretto la rete di casa regge di più: il doppio della banda scelta
+    params.encodings = [{ ...(params.encodings?.[0] ?? {}), maxBitrate: tr.kbps * 2000, maxFramerate: tr.fps }];
+    (params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference = tr.keep;
     await vt.sender.setParameters(params).catch(() => {});
     await send(id, { t: 'so', sdp: offer.sdp ?? '' });
   } catch (e) {
@@ -464,7 +476,9 @@ async function onStreamSignal(from: string, msg: Signal) {
     if (msg.t === 'sa') {
       const o = outStreams.get(from);
       if (!o) return;
-      await o.pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+      // partenza a 4 Mbit/s invece dei ~300 kbit/s standard: niente immagine sgranata nei primi secondi
+      const sdp = msg.sdp.replace(/^(a=fmtp:\d+ [^\r\n]*packetization-mode[^\r\n]*)$/gm, '$1;x-google-start-bitrate=4000');
+      await o.pc.setRemoteDescription({ type: 'answer', sdp });
       for (const c of o.pendingIce.splice(0)) await o.pc.addIceCandidate(c).catch(() => {});
       return;
     }

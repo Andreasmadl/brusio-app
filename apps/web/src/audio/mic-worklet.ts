@@ -32,6 +32,8 @@ export interface MicWorkletReport {
   /** probabilità di voce 0..1 (1 se RNNoise è spento) */
   vad: number;
   open: boolean;
+  /** rumore di fondo stimato (dB) */
+  floor: number;
 }
 
 interface RnnoiseModule {
@@ -71,7 +73,7 @@ class Fifo {
 }
 
 class BrusioMicProcessor extends AudioWorkletProcessor {
-  private p: MicWorkletParams = { rnnoise: true, thresholdDb: -50, vadProb: 0.6, holdMs: 300, gate: true };
+  private p: MicWorkletParams = { rnnoise: true, thresholdDb: -50, vadProb: 0.7, holdMs: 300, gate: true };
   private rnn?: RnnoiseModule;
   private st = 0;
   private inPtr = 0;
@@ -87,7 +89,13 @@ class BrusioMicProcessor extends AudioWorkletProcessor {
   private gain = 0;
   private reportEvery = 4;
   private frameCount = 0;
-  private lastReport: MicWorkletReport = { db: -100, vad: 0, open: false };
+  private lastReport: MicWorkletReport = { db: -100, vad: 0, open: false, floor: -70 };
+  /** rumore di fondo: scende subito, sale piano (in ~10 s) e solo quando non c'è voce */
+  private floor = -70;
+  /** probabilità di voce mediata su qualche blocco: un picco isolato non apre */
+  private vadAvg = 0;
+  /** blocchi consecutivi "da aprire" (servono 2 = 20 ms: i click della tastiera non aprono) */
+  private hits = 0;
 
   constructor() {
     super();
@@ -138,7 +146,14 @@ class BrusioMicProcessor extends AudioWorkletProcessor {
     for (let i = 0; i < FRAME; i++) sum += f[i]! * f[i]!;
     const db = 10 * Math.log10(sum / FRAME + 1e-12);
 
-    const voice = db > this.p.thresholdDb && (!this.p.rnnoise || vad >= this.p.vadProb);
+    this.vadAvg = this.vadAvg * 0.6 + vad * 0.4;
+    if (db < this.floor) this.floor += (db - this.floor) * 0.1;
+    else if (vad < 0.3) this.floor += (db - this.floor) * 0.001;
+    // apre solo se: sopra la soglia scelta, ben sopra il rumore della stanza (+10 dB) e (con RNNoise) è voce
+    const candidate =
+      db > this.p.thresholdDb && db > this.floor + 10 && (!this.p.rnnoise || this.vadAvg >= this.p.vadProb);
+    this.hits = candidate ? this.hits + 1 : 0;
+    const voice = candidate && (this.holdLeft > 0 || this.hits >= 2);
     const holdFrames = Math.ceil(this.p.holdMs / 10);
     if (voice) this.holdLeft = holdFrames;
     else if (this.holdLeft > 0) this.holdLeft--;
@@ -157,7 +172,7 @@ class BrusioMicProcessor extends AudioWorkletProcessor {
     }
     this.outFifo.push(out);
 
-    this.lastReport = { db, vad, open };
+    this.lastReport = { db, vad, open, floor: this.floor };
     if (++this.frameCount % this.reportEvery === 0) this.port.postMessage(this.lastReport);
   }
 

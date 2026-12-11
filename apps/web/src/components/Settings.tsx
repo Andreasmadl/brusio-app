@@ -233,14 +233,17 @@ const pct = (db: number) => ((Math.max(MIN_DB, Math.min(MAX_DB, db)) - MIN_DB) /
 function LevelMeter({ thresholdDb, onThreshold }: { thresholdDb: number; onThreshold: (db: number) => void }) {
   const barRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
+  const [floor, setFloor] = useState(-70);
 
   useEffect(() => {
     let level = MIN_DB;
+    let n = 0;
     return micEngine.onLevel((r) => {
       // salita immediata, discesa morbida
       level = r.db > level ? r.db : level * 0.85 + r.db * 0.15;
       if (barRef.current) barRef.current.style.width = `${pct(level)}%`;
       setOpen(r.open);
+      if (++n % 10 === 0) setFloor(Math.round(r.floor ?? -70));
     });
   }, []);
 
@@ -249,6 +252,7 @@ function LevelMeter({ thresholdDb, onThreshold }: { thresholdDb: number; onThres
       <div className={`meter ${open ? 'open' : ''}`}>
         <div className="meter-bar" ref={barRef} />
         <div className="meter-threshold" style={{ left: `${pct(thresholdDb)}%` }} />
+        <div className="meter-floor" title="Rumore della stanza + 10 dB: sotto non si apre mai" style={{ left: `${pct(floor + 10)}%` }} />
       </div>
       <input
         className="meter-slider"
@@ -261,7 +265,9 @@ function LevelMeter({ thresholdDb, onThreshold }: { thresholdDb: number; onThres
         aria-label="Soglia di attivazione"
       />
       <div className="row small dim">
-        <span>Soglia: {thresholdDb} dB</span>
+        <span>
+          Soglia: {thresholdDb} dB · rumore della stanza: {floor} dB (si apre sopra {Math.max(thresholdDb, floor + 10)} dB)
+        </span>
         <span className={open ? 'ok' : ''}>{open ? '● trasmetti' : '○ silenzio'}</span>
       </div>
     </div>

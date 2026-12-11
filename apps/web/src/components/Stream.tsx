@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Maximize, MonitorUp, MonitorX, Volume2, X } from 'lucide-react';
 import { useApp, useSettings, type StreamQuality } from '../lib/store';
 import { applyAllVolumes, canShareScreen, screenTrack, startSharing, STREAM_QUALITY, stopSharing, stopWatching } from '../lib/voice';
-import { directStream } from '../lib/p2p';
+import { directStream, directStreamStats } from '../lib/p2p';
 import { useName } from '../lib/names';
 
 /** pulsante nella barra della voce */
@@ -92,7 +92,11 @@ export function StreamStage() {
       // in diretto: video e audio del gioco nello stesso elemento
       el.srcObject = direct;
       el.muted = false;
-      void el.play().catch(() => {});
+      // Safari può rifiutare l'audio senza un clic: allora parte almeno il video (muto)
+      void el.play().catch(() => {
+        el.muted = true;
+        void el.play().catch(() => {});
+      });
       return () => {
         el.srcObject = null;
         el.muted = true;
@@ -110,6 +114,25 @@ export function StreamStage() {
     if (el && direct) el.volume = deafened ? 0 : Math.min(volume, 1);
   }, [direct, volume, deafened]);
 
+  // qualità ricevuta: risoluzione, fotogrammi al secondo, banda
+  const [stats, setStats] = useState('');
+  useEffect(() => {
+    let last: { bytes: number; t: number } | null = null;
+    const id = setInterval(async () => {
+      const report = direct ? await directStreamStats() : await track?.getRTCStatsReport();
+      let line = '';
+      report?.forEach((s) => {
+        if (s.type !== 'inbound-rtp' || s.kind !== 'video') return;
+        const now = s.timestamp as number;
+        const kbps = last ? ((s.bytesReceived - last.bytes) * 8) / (now - last.t) : 0;
+        last = { bytes: s.bytesReceived, t: now };
+        line = `${s.frameWidth ?? '?'}×${s.frameHeight ?? '?'} · ${Math.round(s.framesPerSecond ?? 0)} fps · ${(kbps / 1000).toFixed(1)} Mbit/s`;
+      });
+      setStats(line);
+    }, 2000);
+    return () => clearInterval(id);
+  }, [direct, track]);
+
   if (!watching || !p) return null;
   return (
     <section className="stage" ref={boxRef}>
@@ -126,6 +149,7 @@ export function StreamStage() {
             : track
               ? '☁️ via server'
               : 'collegamento allo stream…'}
+          {stats && ` · ${stats}`}
         </span>
         <div className="spacer" />
         <Volume2 size={16} className="dim" />
@@ -148,7 +172,14 @@ export function StreamStage() {
           <X size={16} />
         </button>
       </div>
-      <video ref={videoRef} autoPlay playsInline muted onDoubleClick={() => void boxRef.current?.requestFullscreen().catch(() => {})} />
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted
+        // Safari ferma il video uscendo dallo schermo intero: è una diretta, si riparte subito
+        onPause={(e) => void e.currentTarget.play().catch(() => {})}
+        onDoubleClick={() => void boxRef.current?.requestFullscreen().catch(() => {})} />
     </section>
   );
 }

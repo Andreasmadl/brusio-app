@@ -158,6 +158,7 @@ p2p.initP2P({
       audio: lp?.getTrackPublication(Track.Source.ScreenShareAudio)?.track?.mediaStreamTrack ?? null,
       kbps: q.kbps,
       fps: q.fps,
+      keep: q.keep,
     };
   },
   streamFallback: () => {
@@ -350,10 +351,14 @@ export const isInRoom = () => !!room;
 // ── condivisione schermo ─────────────────────────────────────────────────────
 // Parte via server (LiveKit). Con dynacast, finché nessuno guarda il PC di chi condivide non codifica niente.
 // H.264: sui PC Windows usa l'encoder della scheda video, così il gioco non perde FPS.
-export const STREAM_QUALITY: Record<StreamQuality, { label: string; w: number; h: number; fps: number; kbps: number }> = {
-  fluido: { label: 'Fluido · 720p 60 fps', w: 1280, h: 720, fps: 60, kbps: 4000 },
-  nitido: { label: 'Nitido · 1080p 30 fps', w: 1920, h: 1080, fps: 30, kbps: 5000 },
-  massimo: { label: 'Massimo · 1080p 60 fps', w: 1920, h: 1080, fps: 60, kbps: 8000 },
+export const STREAM_QUALITY: Record<
+  StreamQuality,
+  { label: string; w: number; h: number; fps: number; kbps: number; keep: RTCDegradationPreference }
+> = {
+  // keep: cosa sacrificare se mancano rete o CPU (fluido = la nitidezza, nitido = i fotogrammi)
+  fluido: { label: 'Fluido · 720p 60 fps', w: 1280, h: 720, fps: 60, kbps: 5000, keep: 'maintain-framerate' },
+  nitido: { label: 'Nitido · 1080p 30 fps', w: 1920, h: 1080, fps: 30, kbps: 6000, keep: 'maintain-resolution' },
+  massimo: { label: 'Massimo · 1080p 60 fps', w: 1920, h: 1080, fps: 60, kbps: 10000, keep: 'balanced' },
 };
 
 export async function startSharing(): Promise<void> {
@@ -374,7 +379,7 @@ export async function startSharing(): Promise<void> {
       backupCodec: false,
       simulcast: false,
       screenShareEncoding: { maxBitrate: q.kbps * 1000, maxFramerate: q.fps },
-      degradationPreference: 'maintain-framerate',
+      degradationPreference: q.keep,
       dtx: false,
       red: false,
     },
