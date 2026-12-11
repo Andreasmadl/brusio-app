@@ -1,15 +1,4 @@
-import type {
-  AdminInvite,
-  AdminUser,
-  Channel,
-  CreatedInvite,
-  InviteInfo,
-  Me,
-  PasskeyInfo,
-  PublicUser,
-  Sound,
-  TokenResponse,
-} from '@brusio/shared';
+import type { AdminInvite, AdminUser, Channel, CreatedInvite, InviteInfo, Me, PasskeyInfo, PublicUser, Sound, TokenResponse, Role, Perms, PermKey } from '@brusio/shared';
 
 export class ApiError extends Error {
   constructor(
@@ -63,13 +52,28 @@ export const api = {
   setProfile: (displayName: string) => call<Me>('PUT', '/api/me/profile', { displayName }),
   // admin
   adminInvites: () => call<AdminInvite[]>('GET', '/api/admin/invites'),
-  adminCreateInvite: (kind: 'personale' | 'gruppo', hours: number, maxUses: number, note: string) =>
-    call<CreatedInvite>('POST', '/api/admin/invites', { kind, hours, maxUses, note }),
+  adminCreateInvite: (kind: 'personale' | 'gruppo', hours: number, maxUses: number, note: string, group: Role = 'amici') =>
+    call<CreatedInvite>('POST', '/api/admin/invites', { kind, hours, maxUses, note, group }),
   adminRevokeInvite: (id: string) => call<{ ok: true }>('DELETE', `/api/admin/invites/${id}`),
   adminUsers: () => call<AdminUser[]>('GET', '/api/admin/users'),
   adminUserCode: (id: string) => call<{ code: string }>('POST', `/api/admin/users/${id}/code`),
-  adminUpdateUser: (id: string, patch: { role?: 'admin' | 'member'; disabled?: boolean; displayName?: string }) =>
+  adminUpdateUser: (id: string, patch: { role?: Role; disabled?: boolean; displayName?: string }) =>
     call<{ ok: true }>('PUT', `/api/admin/users/${id}`, patch),
+  adminClearPin: (id: string) => call<{ ok: true }>('DELETE', `/api/admin/users/${id}/pin`),
+  adminPerms: () => call<Record<Role, Perms>>('GET', '/api/admin/permissions'),
+  adminSetPerm: (group: Role, key: PermKey, value: boolean | number) =>
+    call<Record<Role, Perms>>('PUT', '/api/admin/permissions', { group, key, value }),
+  adminResetPerms: (group: Role) => call<Record<Role, Perms>>('POST', '/api/admin/permissions/reset', { group }),
+  // moderazione in voce
+  modMove: (userId: string, channelId: string) => call<{ ok: true }>('POST', `/api/mod/users/${userId}/move`, { channelId }),
+  modKick: (userId: string) => call<{ ok: true }>('POST', `/api/mod/users/${userId}/kick`),
+  modSilence: (userId: string, on: boolean) => call<{ ok: true; silenced: boolean }>('POST', `/api/mod/users/${userId}/silence`, { on }),
+  // PIN
+  loginWithPin: (username: string, pin: string) => call<Me>('POST', '/api/auth/pin', { username, pin }),
+  setPin: (pin: string) => call<Me>('PUT', '/api/me/pin', { pin }),
+  clearPin: () => call<Me>('DELETE', '/api/me/pin'),
+  inviteWithPin: (token: string, displayName: string, pin: string) =>
+    call<Me>('POST', `/api/invites/${encodeURIComponent(token)}/pin`, { displayName, pin }),
   adminCreateChannel: (name: string) => call<Channel[]>('POST', '/api/admin/channels', { name }),
   adminUpdateChannel: (id: string, patch: { name?: string; move?: 'up' | 'down' }) =>
     call<Channel[]>('PUT', `/api/admin/channels/${id}`, patch),

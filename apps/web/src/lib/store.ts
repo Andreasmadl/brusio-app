@@ -80,6 +80,8 @@ export interface VoiceParticipant {
   ping: number | null;
   /** collegamento diretto con questa persona (null = nessuno / sono io) */
   link: import('./p2p').LinkInfo | null;
+  /** silenziato da un moderatore */
+  silenced: boolean;
 }
 
 export type ConnState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error';
@@ -94,6 +96,8 @@ interface AppState {
   participants: VoiceParticipant[];
   muted: boolean;
   deafened: boolean;
+  /** posso parlare (permesso del gruppo e non silenziato da un moderatore) */
+  canSpeak: boolean;
   /** il gate locale è aperto (mi sto sentendo parlare) */
   localOpen: boolean;
   settingsOpen: boolean;
@@ -123,6 +127,7 @@ export const useApp = create<AppState>()((set) => ({
   participants: [],
   muted: false,
   deafened: false,
+  canSpeak: true,
   localOpen: false,
   settingsOpen: false,
   sounds: [],

@@ -20,7 +20,7 @@ export function Soundboard() {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
   const [q, setQ] = useState('');
-  const minVol = me.role === 'admin' ? 0 : MIN_SOUND_VOLUME;
+  const minVol = me.perms.muteOthers ? 0 : MIN_SOUND_VOLUME;
 
   const cooling = cooldownUntil > Date.now();
   useEffect(() => {
@@ -95,28 +95,31 @@ export function Soundboard() {
           />
           <span className="dim small sb-pct">{Math.round(Math.max(vol, minVol) * 100)}%</span>
         </div>
-        <button className="sb-add" onClick={() => setUploadOpen(true)}>
-          <Plus size={16} /> Carica
-        </button>
+        {me.perms.upload && (
+          <button className="sb-add" onClick={() => setUploadOpen(true)}>
+            <Plus size={16} /> Carica
+          </button>
+        )}
       </header>
       {!collapsed && (
         <>
           {err && <p className="error small">{err}</p>}
-          {!connected && sounds.length > 0 && <p className="dim small sb-hint">Entra in un canale per far partire i suoni.</p>}
+          {!me.perms.play && <p className="dim small sb-hint">Il tuo gruppo può solo ascoltare i suoni.</p>}
+          {me.perms.play && !connected && sounds.length > 0 && <p className="dim small sb-hint">Entra in un canale per far partire i suoni.</p>}
           {sounds.length === 0 ? (
-            <p className="dim small">Ancora nessun suono: caricane uno (massimo {LIMITS.boardMaxMs / 1000} s).</p>
+            <p className="dim small">Ancora nessun suono{me.perms.upload ? `: caricane uno (massimo ${LIMITS.boardMaxMs / 1000} s)` : ''}.</p>
           ) : list.length === 0 ? (
             <p className="dim small">Nessun suono con «{q}».</p>
           ) : (
             <div className={`sb-grid ${cooling ? 'cooling' : ''}`}>
               {list.map((s) => {
-                const canDelete = s.ownerId === me.id || me.role === 'admin';
+                const canDelete = s.ownerId === me.id || me.perms.deleteAny;
                 const isPlaying = playing === s.id;
                 return (
                   <div key={s.id} className={`sb-item ${isPlaying ? 'playing' : ''}`}>
                     <button
                       className="sb-btn"
-                      disabled={!connected || cooling}
+                      disabled={!connected || cooling || !me.perms.play}
                       onClick={() => void play(s)}
                       title={`${s.name} · caricato da ${s.ownerName} · ${(s.durationMs / 1000).toFixed(1)} s${isPlaying && last ? ` · fatto partire da ${last.by}` : ''}`}
                     >

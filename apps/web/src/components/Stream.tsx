@@ -14,7 +14,7 @@ export function ShareButton() {
   const watchers = useApp((s) => s.participants.find((p) => p.isLocal)?.watchers.length ?? 0);
   const [open, setOpen] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  if (conn !== 'connected' || !me || !canShareScreen()) return null;
+  if (conn !== 'connected' || !me || !me.perms.share || !canShareScreen()) return null;
 
   if (sharing) {
     return (

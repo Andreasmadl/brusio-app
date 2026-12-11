@@ -55,7 +55,7 @@ button.icon.off { color: var(--danger); }
 button.icon.danger { color: var(--danger); }
 button.link { background: none; border: none; padding: 0; color: var(--accent); }
 
-input[type='text'], input:not([type]), select {
+input[type='text'], input[type='password'], input[type='number'], input:not([type]), select {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -71,7 +71,8 @@ input[type='range'] { width: 100%; accent-color: var(--accent); }
 /* ── login ─────────────────────────────────────── */
 .login { height: 100%; display: grid; place-items: center; background: radial-gradient(circle at 50% 30%, #1b2029, var(--bg) 70%); }
 .login-card { width: min(360px, 92vw); background: var(--panel); border: 1px solid var(--border); border-radius: 16px; padding: 32px; display: grid; gap: 14px; justify-items: center; text-align: center; }
-.login-card input { text-align: center; letter-spacing: 0.2em; font-size: 1.2rem; font-family: ui-monospace, monospace; }
+.login-card input { text-align: center; font-size: 1.05rem; }
+.login-card input[autocomplete='one-time-code'], .login-card input[type='password'] { letter-spacing: 0.2em; font-family: ui-monospace, monospace; font-size: 1.2rem; }
 .login-card button { width: 100%; }
 .login-card p { margin: 0; }
 
@@ -261,3 +262,18 @@ a.button:hover { filter: brightness(1.1); }
 .link-badge { font-variant-numeric: tabular-nums; white-space: nowrap; } .link-badge.direct { color: var(--ok, #2dd4bf); font-weight: 600; }
 .meter-floor { position: absolute; top: 0; bottom: 0; width: 2px; background: #8a93a6; opacity: 0.7; }
 .stage-popped { padding: 28px 16px; text-align: center; }
+
+/* gruppi e moderazione */
+.group-pill { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--raised, #2a2f3a); color: var(--dim, #9aa3b2); }
+.group-pill.g-admin { background: #5b3a12; color: #ffcf8a; }
+.group-pill.g-moderatore { background: #173f5f; color: #9fd3ff; }
+.group-pill.g-ospiti { background: #2f3542; color: #c7ccd6; }
+.group-pill.g-indesiderati { background: #4a1f24; color: #ff9aa5; }
+.mod-tools { display: grid; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border, #333a46); }
+.mod-tools .row { display: flex; gap: 6px; }
+.mod-tools button { flex: 1; }
+.perm-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.perm-table th, .perm-table td { padding: 6px 6px; border-bottom: 1px solid var(--border, #333a46); text-align: center; }
+.perm-table th:first-child, .perm-table td:first-child { text-align: left; }
+.perm-table input[type=number] { width: 56px; }
+.perm-table-wrap { overflow-x: auto; }

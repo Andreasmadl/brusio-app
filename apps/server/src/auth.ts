@@ -4,6 +4,7 @@ import type { Me, Role } from '@brusio/shared';
 import { config } from './config.js';
 import { getDb, now } from './db/index.js';
 import { normalizeCode, readableCode, sha256 } from './util.js';
+import { permsOf } from './perms.js';
 
 export const SESSION_COOKIE = 'brusio_sess';
 const DAY = 86_400_000;
@@ -12,7 +13,8 @@ interface UserRow {
   id: string;
   username: string;
   display_name: string;
-  role: Role;
+  grp: Role;
+  pin_hash?: string | null;
   disabled_at: number | null;
 }
 
@@ -20,8 +22,30 @@ export const toMe = (u: UserRow): Me => ({
   id: u.id,
   username: u.username,
   displayName: u.display_name,
-  role: u.role,
+  role: u.grp,
+  perms: permsOf(u.grp),
+  hasPin: !!u.pin_hash,
 });
+
+/** utente completo per id (per le risposte con «Me») */
+export const meById = (id: string): Me | null => {
+  const u = getDb().prepare('SELECT * FROM users WHERE id = ?').get(id) as UserRow | undefined;
+  return u ? toMe(u) : null;
+};
+
+// ── PIN (scrypt, confronto a tempo costante) ───────────────────────────────
+export function hashPin(pin: string): string {
+  const salt = crypto.randomBytes(16);
+  const key = crypto.scryptSync(pin, salt, 32, { N: 16384, r: 8, p: 1 });
+  return `scrypt$${salt.toString('base64')}$${key.toString('base64')}`;
+}
+export function verifyPin(pin: string, stored: string): boolean {
+  const [alg, salt, key] = stored.split('$');
+  if (alg !== 'scrypt' || !salt || !key) return false;
+  const want = Buffer.from(key, 'base64');
+  const got = crypto.scryptSync(pin, Buffer.from(salt, 'base64'), want.length, { N: 16384, r: 8, p: 1 });
+  return crypto.timingSafeEqual(want, got);
+}
 
 export function createSession(reply: FastifyReply, userId: string, userAgent?: string) {
   const token = crypto.randomBytes(32).toString('base64url');
@@ -58,7 +82,7 @@ export function sessionUser(req: FastifyRequest, reply?: FastifyReply): Me | nul
   const db = getDb();
   const row = db
     .prepare(
-      `SELECT s.id_hash, s.expires_at, s.last_seen_at, u.id, u.username, u.display_name, u.role, u.disabled_at
+      `SELECT s.id_hash, s.expires_at, s.last_seen_at, u.id, u.username, u.display_name, u.grp, u.pin_hash, u.disabled_at
          FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = ?`,
     )
     .get(sha256(token)) as (UserRow & { id_hash: string; expires_at: number; last_seen_at: number }) | undefined;

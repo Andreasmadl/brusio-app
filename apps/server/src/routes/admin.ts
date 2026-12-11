@@ -1,11 +1,21 @@
-// Pannello admin: inviti, utenti, canali. Tutto dietro requireAdmin.
+// Pannello di gestione: inviti, persone, canali, permessi, moderazione. Ogni rotta controlla il suo permesso.
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import type { AdminInvite, AdminUser, CreatedInvite } from '@brusio/shared';
+import {
+  canModerate,
+  GROUPS,
+  LOWER_GROUPS,
+  type AdminInvite,
+  type AdminUser,
+  type CreatedInvite,
+  type PermKey,
+  type Role,
+} from '@brusio/shared';
 import { config } from '../config.js';
 import { getDb, now } from '../db/index.js';
-import { createLoginCode, requireAdmin } from '../auth.js';
-import { kickUser, listChannels, roomService } from '../livekit/index.js';
+import { createLoginCode, requireUser } from '../auth.js';
+import { kickUser, listChannels, refreshVoicePerms, roomName, roomService, sendTo, silenced, userSessions } from '../livekit/index.js';
+import { allPerms, permsOf, resetPerms, setPerm } from '../perms.js';
 import { newId, sha256 } from '../util.js';
 import { bus } from '../bus.js';
 import { cleanName } from './accounts.js';
@@ -15,6 +25,7 @@ const HOUR = 3_600_000;
 interface InviteRow {
   id: string;
   kind: 'personale' | 'gruppo';
+  grp: Role;
   joined: string | null;
   note: string | null;
   created_at: number;
@@ -27,6 +38,7 @@ interface InviteRow {
 const toInvite = (r: InviteRow): AdminInvite => ({
   id: r.id,
   kind: r.kind,
+  group: r.grp,
   joined: r.joined ? r.joined.split('\u0001') : [],
   note: r.note,
   createdAt: r.created_at,
@@ -39,8 +51,22 @@ const toInvite = (r: InviteRow): AdminInvite => ({
 
 const announceChannels = () => bus.emit({ type: 'channels', channels: listChannels() });
 
+const groupOf = (id: string) =>
+  (getDb().prepare('SELECT grp FROM users WHERE id = ?').get(id) as { grp: Role } | undefined)?.grp ?? null;
+
+/** permessi aggiornati in voce per tutti i membri di un gruppo (dopo una modifica alla tabella) */
+async function refreshGroupVoice(g: Role) {
+  const ids = (getDb().prepare('SELECT id FROM users WHERE grp = ? AND disabled_at IS NULL').all(g) as { id: string }[]).map((r) => r.id);
+  for (const id of ids) await refreshVoicePerms(id, g).catch(() => {});
+}
+
 export async function adminRoutes(app: FastifyInstance) {
-  app.addHook('preHandler', requireAdmin);
+  app.addHook('preHandler', requireUser);
+  /** 403 se manca il permesso (o, con key 'admin', se non sono admin) */
+  const need = (req: { user?: { role: Role } }, key: PermKey | 'admin') =>
+    key === 'admin' ? req.user?.role === 'admin' : !!req.user && permsOf(req.user.role)[key];
+  const deny = (reply: { code: (n: number) => { send: (b: unknown) => unknown } }) =>
+    reply.code(403).send({ error: 'non_permesso', message: 'Il tuo gruppo non può farlo.' });
 
   // ── inviti ───────────────────────────────────────────────────────────────
   const listInvites = () =>
@@ -55,10 +81,15 @@ export async function adminRoutes(app: FastifyInstance) {
         .all(now() - 30 * 24 * HOUR) as InviteRow[]
     ).map(toInvite);
 
-  app.get('/api/admin/invites', async () => listInvites());
+  app.get('/api/admin/invites', async (req, reply) => (need(req, 'invites') ? listInvites() : deny(reply)));
 
   // personale = 1 persona; gruppo = un link per tutta la compagnia (2-20 persone)
-  app.post<{ Body: { kind?: 'personale' | 'gruppo'; hours?: number; maxUses?: number; note?: string } }>('/api/admin/invites', async (req, reply) => {
+  app.post<{ Body: { kind?: 'personale' | 'gruppo'; group?: Role; hours?: number; maxUses?: number; note?: string } }>('/api/admin/invites', async (req, reply) => {
+    if (!need(req, 'invites')) return deny(reply);
+    // gruppo d'ingresso: un moderatore solo amici/ospiti/indesiderati; l'admin anche moderatori
+    const group = (req.body?.group ?? 'amici') as Role;
+    const allowed: Role[] = req.user!.role === 'admin' ? ['moderatore', ...LOWER_GROUPS] : LOWER_GROUPS;
+    if (!allowed.includes(group)) return reply.code(400).send({ error: 'gruppo_non_valido' });
     const kind = req.body?.kind === 'gruppo' ? 'gruppo' : 'personale';
     const hours = Math.round(Number(req.body?.hours ?? (kind === 'gruppo' ? 168 : 72)));
     const maxUses = kind === 'personale' ? 1 : Math.round(Number(req.body?.maxUses ?? 15));
@@ -69,24 +100,26 @@ export async function adminRoutes(app: FastifyInstance) {
     const id = newId();
     const t = now();
     getDb()
-      .prepare('INSERT INTO invites (id, token_hash, created_by, expires_at, max_uses, note, created_at, kind) VALUES (?,?,?,?,?,?,?,?)')
-      .run(id, sha256(token), req.user!.id, t + hours * HOUR, maxUses, note, t, kind);
+      .prepare('INSERT INTO invites (id, token_hash, created_by, expires_at, max_uses, note, created_at, kind, grp) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(id, sha256(token), req.user!.id, t + hours * HOUR, maxUses, note, t, kind, group);
     const inv = listInvites().find((i) => i.id === id)!;
     const res: CreatedInvite = { ...inv, url: `${config.publicOrigin}/invito/${token}` };
     return res;
   });
 
   app.delete<{ Params: { id: string } }>('/api/admin/invites/:id', async (req, reply) => {
+    if (!need(req, 'invites')) return deny(reply);
     const r = getDb().prepare('UPDATE invites SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL').run(now(), req.params.id);
     if (!r.changes) return reply.code(404).send({ error: 'non_trovato' });
     return { ok: true };
   });
 
   // ── utenti ───────────────────────────────────────────────────────────────
-  app.get('/api/admin/users', async () => {
+  app.get('/api/admin/users', async (req, reply) => {
+    if (!need(req, 'users') && !need(req, 'moderate')) return deny(reply);
     const rows = getDb()
       .prepare(
-        `SELECT u.id, u.username, u.display_name, u.role, u.created_at, u.disabled_at,
+        `SELECT u.id, u.username, u.display_name, u.grp, u.created_at, u.disabled_at, u.pin_hash IS NOT NULL AS has_pin,
                 (SELECT COUNT(*) FROM passkeys p WHERE p.user_id = u.id) AS passkeys,
                 (SELECT MAX(last_seen_at) FROM sessions s WHERE s.user_id = u.id) AS last_seen
            FROM users u ORDER BY u.disabled_at IS NOT NULL, u.display_name COLLATE NOCASE`,
@@ -95,7 +128,8 @@ export async function adminRoutes(app: FastifyInstance) {
       id: string;
       username: string;
       display_name: string;
-      role: 'admin' | 'member';
+      grp: Role;
+      has_pin: number;
       created_at: number;
       disabled_at: number | null;
       passkeys: number;
@@ -106,10 +140,11 @@ export async function adminRoutes(app: FastifyInstance) {
         id: r.id,
         username: r.username,
         displayName: r.display_name,
-        role: r.role,
+        role: r.grp,
         createdAt: r.created_at,
         disabled: !!r.disabled_at,
         passkeys: r.passkeys,
+        hasPin: !!r.has_pin,
         lastSeenAt: r.last_seen,
       }),
     );
@@ -117,27 +152,48 @@ export async function adminRoutes(app: FastifyInstance) {
 
   /** codice monouso di riserva (PC nuovo, passkey persa) */
   app.post<{ Params: { id: string } }>('/api/admin/users/:id/code', async (req, reply) => {
+    if (!need(req, 'admin')) return deny(reply);
     const u = getDb().prepare('SELECT id FROM users WHERE id = ? AND disabled_at IS NULL').get(req.params.id);
     if (!u) return reply.code(404).send({ error: 'non_trovato' });
     return { code: createLoginCode(req.params.id) };
   });
 
-  app.put<{ Params: { id: string }; Body: { role?: 'admin' | 'member'; disabled?: boolean; displayName?: string } }>(
+  /** il PIN di una persona (PIN dimenticato): lo cancella, ne sceglierà uno nuovo dopo un codice di riserva */
+  app.delete<{ Params: { id: string } }>('/api/admin/users/:id/pin', async (req, reply) => {
+    if (!need(req, 'admin')) return deny(reply);
+    const r = getDb().prepare('UPDATE users SET pin_hash = NULL, pin_failed = 0, pin_locked_until = NULL WHERE id = ?').run(req.params.id);
+    if (!r.changes) return reply.code(404).send({ error: 'non_trovato' });
+    bus.emit({ type: 'perms' });
+    return { ok: true };
+  });
+
+  app.put<{ Params: { id: string }; Body: { role?: Role; disabled?: boolean; displayName?: string } }>(
     '/api/admin/users/:id',
     async (req, reply) => {
       const db = getDb();
       const id = req.params.id;
-      const u = db.prepare('SELECT id, role FROM users WHERE id = ?').get(id) as { id: string; role: string } | undefined;
+      const u = db.prepare('SELECT id, grp FROM users WHERE id = ?').get(id) as { id: string; grp: Role } | undefined;
       if (!u) return reply.code(404).send({ error: 'non_trovato' });
       const b = req.body ?? {};
-      if (id === req.user!.id && (b.role === 'member' || b.disabled))
-        return reply.code(400).send({ error: 'non_su_te_stesso', message: 'Non puoi togliere i permessi o bloccare te stesso.' });
+      const me = req.user!;
+      if (id === me.id && ((b.role && b.role !== me.role) || b.disabled))
+        return reply.code(400).send({ error: 'non_su_te_stesso', message: 'Non puoi cambiare il tuo gruppo o bloccare te stesso.' });
+      // nome e blocco: solo admin. Gruppo: chi ha «users», e solo tra gruppi sotto di lui
+      if ((b.displayName !== undefined || b.disabled !== undefined) && !need(req, 'admin')) return deny(reply);
+      if (b.role !== undefined) {
+        if (!GROUPS.includes(b.role)) return reply.code(400).send({ error: 'gruppo_non_valido' });
+        if (!need(req, 'users') || !canModerate(me.role, u.grp) || !canModerate(me.role, b.role)) return deny(reply);
+      }
       if (b.displayName !== undefined) {
         const n = cleanName(b.displayName);
         if (!n) return reply.code(400).send({ error: 'nome_non_valido' });
         db.prepare('UPDATE users SET display_name = ? WHERE id = ?').run(n, id);
       }
-      if (b.role === 'admin' || b.role === 'member') db.prepare('UPDATE users SET role = ? WHERE id = ?').run(b.role, id);
+      if (b.role && b.role !== u.grp) {
+        db.prepare('UPDATE users SET grp = ?, role = ? WHERE id = ?').run(b.role, b.role === 'admin' ? 'admin' : 'member', id);
+        await refreshVoicePerms(id, b.role).catch(() => {});
+        bus.emit({ type: 'perms' });
+      }
       if (b.disabled === true) {
         db.prepare('UPDATE users SET disabled_at = ? WHERE id = ? AND disabled_at IS NULL').run(now(), id);
         db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
@@ -152,6 +208,7 @@ export async function adminRoutes(app: FastifyInstance) {
 
   // ── canali ───────────────────────────────────────────────────────────────
   app.post<{ Body: { name?: string } }>('/api/admin/channels', async (req, reply) => {
+    if (!need(req, 'channels')) return deny(reply);
     const name = cleanName(req.body?.name);
     if (!name) return reply.code(400).send({ error: 'nome_non_valido' });
     const db = getDb();
@@ -164,6 +221,7 @@ export async function adminRoutes(app: FastifyInstance) {
   });
 
   app.put<{ Params: { id: string }; Body: { name?: string; move?: 'up' | 'down' } }>('/api/admin/channels/:id', async (req, reply) => {
+    if (!need(req, 'channels')) return deny(reply);
     const db = getDb();
     const list = listChannels();
     const idx = list.findIndex((c) => c.id === req.params.id);
@@ -188,6 +246,7 @@ export async function adminRoutes(app: FastifyInstance) {
   });
 
   app.delete<{ Params: { id: string } }>('/api/admin/channels/:id', async (req, reply) => {
+    if (!need(req, 'channels')) return deny(reply);
     const db = getDb();
     if ((db.prepare('SELECT COUNT(*) AS n FROM channels').get() as { n: number }).n <= 1)
       return reply.code(400).send({ error: 'ultimo_canale', message: 'Deve restare almeno un canale.' });
@@ -196,5 +255,72 @@ export async function adminRoutes(app: FastifyInstance) {
     await roomService.deleteRoom(`ch_${req.params.id}`).catch(() => {}); // chi c'era dentro viene scollegato
     announceChannels();
     return listChannels();
+  });
+
+  // ── permessi dei gruppi (solo admin) ─────────────────────────────────────
+  app.get('/api/admin/permissions', async (req, reply) => (need(req, 'admin') ? allPerms() : deny(reply)));
+
+  app.put<{ Body: { group?: Role; key?: PermKey; value?: unknown } }>('/api/admin/permissions', async (req, reply) => {
+    if (!need(req, 'admin')) return deny(reply);
+    const { group, key, value } = req.body ?? {};
+    const err = setPerm(group as Role, key as PermKey, value);
+    if (err) return reply.code(400).send({ error: 'non_valido', message: err });
+    await refreshGroupVoice(group as Role);
+    bus.emit({ type: 'perms' });
+    return allPerms();
+  });
+
+  app.post<{ Body: { group?: Role } }>('/api/admin/permissions/reset', async (req, reply) => {
+    const g = req.body?.group as Role;
+    if (!need(req, 'admin')) return deny(reply);
+    if (!GROUPS.includes(g) || g === 'admin') return reply.code(400).send({ error: 'gruppo_non_valido' });
+    resetPerms(g);
+    await refreshGroupVoice(g);
+    bus.emit({ type: 'perms' });
+    return allPerms();
+  });
+
+  // ── moderazione in voce: spostare, scollegare, silenziare ────────────────
+  /** controlli comuni: permesso, bersaglio esistente, gruppo sotto di me, non me stesso */
+  const target = (req: { user?: { id: string; role: Role }; params: { id: string } }) => {
+    const me = req.user!;
+    if (!permsOf(me.role).moderate) return { err: 403 as const };
+    const g = groupOf(req.params.id);
+    if (!g) return { err: 404 as const };
+    if (req.params.id === me.id || !canModerate(me.role, g)) return { err: 403 as const };
+    return { g };
+  };
+
+  app.post<{ Params: { id: string }; Body: { channelId?: string } }>('/api/mod/users/:id/move', async (req, reply) => {
+    const t = target(req);
+    if (t.err) return t.err === 404 ? reply.code(404).send({ error: 'non_trovato' }) : deny(reply);
+    const channelId = String(req.body?.channelId ?? '');
+    if (!listChannels().some((c) => c.id === channelId)) return reply.code(404).send({ error: 'canale_inesistente' });
+    const sessions = await userSessions(req.params.id);
+    if (!sessions.length) return reply.code(409).send({ error: 'non_in_voce', message: 'Non è in nessun canale.' });
+    for (const s of sessions) {
+      if (s.room === roomName(channelId)) continue;
+      await sendTo(s.room, req.params.id, { t: 'move', channelId, byName: req.user!.displayName });
+    }
+    return { ok: true };
+  });
+
+  app.post<{ Params: { id: string } }>('/api/mod/users/:id/kick', async (req, reply) => {
+    const t = target(req);
+    if (t.err) return t.err === 404 ? reply.code(404).send({ error: 'non_trovato' }) : deny(reply);
+    const sessions = await userSessions(req.params.id);
+    for (const s of sessions) await sendTo(s.room, req.params.id, { t: 'kick', byName: req.user!.displayName }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 300)); // il messaggio arriva prima della disconnessione
+    await kickUser(req.params.id);
+    return { ok: true };
+  });
+
+  app.post<{ Params: { id: string }; Body: { on?: boolean } }>('/api/mod/users/:id/silence', async (req, reply) => {
+    const t = target(req);
+    if (t.err) return t.err === 404 ? reply.code(404).send({ error: 'non_trovato' }) : deny(reply);
+    if (req.body?.on === false) silenced.delete(req.params.id);
+    else silenced.add(req.params.id);
+    await refreshVoicePerms(req.params.id, t.g!);
+    return { ok: true, silenced: silenced.has(req.params.id) };
   });
 }

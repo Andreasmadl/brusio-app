@@ -5,6 +5,7 @@ import { getDb } from '../db/index.js';
 import { consumeLoginCode, createSession, destroySession, requireUser, sessionUser, toMe } from '../auth.js';
 import { kickUser, listChannels, makeToken, presence, userSessions, webhookReceiver } from '../livekit/index.js';
 import { bus } from '../bus.js';
+import { permsOf } from '../perms.js';
 
 export async function apiRoutes(app: FastifyInstance) {
   app.get('/api/health', async () => ({ ok: true }));
@@ -58,6 +59,7 @@ export async function apiRoutes(app: FastifyInstance) {
       const ch = getDb().prepare('SELECT id FROM channels WHERE id = ?').get(req.params.id);
       if (!ch) return reply.code(404).send({ error: 'canale_inesistente' });
       const me = req.user!;
+      if (!permsOf(me.role).join) return reply.code(403).send({ error: 'non_permesso', message: 'Il tuo gruppo non può entrare nei canali.' });
       const deviceId = String(req.body?.deviceId ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'sconosciuto';
       const sessions = await userSessions(me.id).catch((e: unknown) => {
         req.log.warn({ err: e }, "controllo dispositivi fallito");

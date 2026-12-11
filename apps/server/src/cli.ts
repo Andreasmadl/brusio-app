@@ -26,11 +26,13 @@ switch (cmd) {
     const username = args[0];
     if (!username || !/^[a-zA-Z0-9_.-]{2,32}$/.test(username)) throw new Error('uso: crea-utente <username> [--nome "Nome"] [--admin]');
     const id = newId();
-    db.prepare('INSERT INTO users (id, username, display_name, role, created_at) VALUES (?,?,?,?,?)').run(
+    const admin = args.includes('--admin');
+    db.prepare('INSERT INTO users (id, username, display_name, role, grp, created_at) VALUES (?,?,?,?,?,?)').run(
       id,
       username,
       flag('nome') ?? username,
-      args.includes('--admin') ? 'admin' : 'member',
+      admin ? 'admin' : 'member',
+      admin ? 'admin' : 'amici',
       now(),
     );
     console.log(`utente creato: ${username}\ncodice di accesso (24 h, monouso): ${createLoginCode(id)}`);
@@ -50,7 +52,7 @@ switch (cmd) {
     break;
   }
   case 'invito': {
-    const admin = db.prepare("SELECT id FROM users WHERE role = 'admin' AND disabled_at IS NULL ORDER BY created_at LIMIT 1").get() as
+    const admin = db.prepare("SELECT id FROM users WHERE grp = 'admin' AND disabled_at IS NULL ORDER BY created_at LIMIT 1").get() as
       | { id: string }
       | undefined;
     if (!admin) throw new Error('serve almeno un admin');
@@ -85,7 +87,7 @@ switch (cmd) {
     break;
   }
   case 'elenco': {
-    console.table(db.prepare('SELECT username, display_name, role, disabled_at FROM users').all());
+    console.table(db.prepare('SELECT username, display_name, grp, disabled_at FROM users').all());
     console.table(db.prepare('SELECT id, name, position FROM channels ORDER BY position').all());
     break;
   }

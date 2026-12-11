@@ -1,7 +1,8 @@
+import { pinProblem } from '@brusio/shared';
 import { useEffect, useState, type FormEvent } from 'react';
 import { KeyRound } from 'lucide-react';
 import type { InviteInfo } from '@brusio/shared';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import { passkeyError, passkeysSupported, registerFromInvite } from '../lib/passkey';
 import { useApp } from '../lib/store';
 
@@ -20,6 +21,10 @@ export function InvitePage({ token }: { token: string }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [failedOnce, setFailedOnce] = useState(!passkeysSupported());
+  const [usePin, setUsePin] = useState(false);
+  const [pin, setPin] = useState('');
+  const [pin2, setPin2] = useState('');
+  const [made, setMade] = useState<Awaited<ReturnType<typeof api.me>> | null>(null);
 
   useEffect(() => {
     api
@@ -59,7 +64,42 @@ export function InvitePage({ token }: { token: string }) {
     }
   }
 
+  async function withPin(e: FormEvent) {
+    e.preventDefault();
+    const bad = pinProblem(pin);
+    if (bad) return setErr(bad);
+    if (pin !== pin2) return setErr('I due PIN non sono uguali.');
+    setBusy(true);
+    setErr(null);
+    try {
+      setMade(await api.inviteWithPin(token, name.trim(), pin)); // prima mostro il nome utente da ricordare
+    } catch (e) {
+      setErr(e instanceof ApiError ? (e.userMessage ?? 'Non riuscito') : 'Non riuscito');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const nameOk = name.trim().length >= 2 && name.trim().length <= 32;
+
+  if (made) {
+    return (
+      <div className="login">
+        <div className="login-card">
+          <img src="/logo.svg" alt="" width={64} height={64} />
+          <h1>Benvenuto, {made.displayName}!</h1>
+          <p>Per entrare da un altro dispositivo ti servono:</p>
+          <p>
+            nome utente <code>{made.username}</code> (oppure il tuo nome) e il PIN che hai scelto.
+          </p>
+          <p className="dim small">Quando vuoi, in Impostazioni → Account puoi aggiungere una passkey: è più comoda e più sicura.</p>
+          <button className="primary wide" onClick={() => done(made)}>
+            Entra
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="login">
@@ -77,7 +117,7 @@ export function InvitePage({ token }: { token: string }) {
             </a>
           </>
         ) : (
-          <form className="code-form" onSubmit={create}>
+          <form className="code-form" onSubmit={usePin ? withPin : create}>
             <p>
               <strong>{info.invitedBy}</strong> {info.kind === 'gruppo' ? 'ha invitato il gruppo' : 'ti ha invitato'} su Brusio.
             </p>
@@ -95,17 +135,51 @@ export function InvitePage({ token }: { token: string }) {
               maxLength={32}
               autoComplete="nickname"
             />
-            {passkeysSupported() && (
-              <button className="primary wide" disabled={busy || !nameOk}>
-                <KeyRound size={18} /> {busy ? 'Un attimo…' : 'Crea account con passkey'}
-              </button>
+            {usePin ? (
+              <>
+                <input
+                  value={pin}
+                  onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
+                  placeholder="Scegli un PIN (6-12 cifre)"
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="new-password"
+                  maxLength={12}
+                />
+                <input
+                  value={pin2}
+                  onChange={(e) => setPin2(e.target.value.replace(/\D/g, ''))}
+                  placeholder="Ripeti il PIN"
+                  type="password"
+                  inputMode="numeric"
+                  autoComplete="new-password"
+                  maxLength={12}
+                />
+                <button className="primary wide" disabled={busy || !nameOk || pin.length < 6 || pin2.length < 6}>
+                  {busy ? 'Un attimo…' : 'Crea account con PIN'}
+                </button>
+                <button type="button" className="link" onClick={() => (setUsePin(false), setErr(null))}>
+                  Torna alla passkey (consigliata)
+                </button>
+              </>
+            ) : (
+              <>
+                {passkeysSupported() && (
+                  <button className="primary wide" disabled={busy || !nameOk}>
+                    <KeyRound size={18} /> {busy ? 'Un attimo…' : 'Crea account con passkey'}
+                  </button>
+                )}
+                <button type="button" className="link" onClick={() => (setUsePin(true), setErr(null))}>
+                  Preferisco nome utente e PIN
+                </button>
+              </>
             )}
-            {failedOnce && (
+            {failedOnce && !usePin && (
               <button type="button" disabled={busy || !nameOk} onClick={() => void withoutPasskey()}>
                 Continua senza passkey
               </button>
             )}
-            {failedOnce && (
+            {failedOnce && !usePin && (
               <p className="dim small">
                 Senza passkey resti collegato su questo dispositivo; la passkey la puoi aggiungere dopo da Impostazioni → Account.
               </p>

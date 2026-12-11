@@ -1,3 +1,4 @@
+import { GROUP_LABEL, pinProblem } from '@brusio/shared';
 import { useEffect, useRef, useState } from 'react';
 import { Camera, KeyRound, Trash2 } from 'lucide-react';
 import { Avatar } from './Avatar';
@@ -5,7 +6,7 @@ import { NicknameField } from './NicknameField';
 import { squareImage } from '../lib/image';
 import { refreshUsers } from '../lib/sounds';
 import type { PasskeyInfo } from '@brusio/shared';
-import { api } from '../lib/api';
+import { api, ApiError } from '../lib/api';
 import { addPasskey, passkeyError, passkeysSupported } from '../lib/passkey';
 import { useApp } from '../lib/store';
 import { leave } from '../lib/voice';
@@ -101,7 +102,7 @@ export function AccountSettings() {
         </button>
       </div>
       <p className="dim small">
-        @{me.username} {me.role === 'admin' && <span className="badge">admin</span>}
+        @{me.username} · gruppo <strong>{GROUP_LABEL[me.role]}</strong>
       </p>
 
       <h3>Passkey</h3>
@@ -158,6 +159,8 @@ export function AccountSettings() {
 
       <Nicknames />
 
+      <PinSection />
+
       <h3>Uscita</h3>
       <button
         className="danger"
@@ -193,6 +196,98 @@ function Nicknames() {
           </li>
         ))}
       </ul>
+    </>
+  );
+}
+
+/** PIN per entrare senza passkey (nome utente + PIN) */
+function PinSection() {
+  const me = useApp((s) => s.me)!;
+  const set = useApp((s) => s.set);
+  const [open, setOpen] = useState(false);
+  const [pin, setPin] = useState('');
+  const [pin2, setPin2] = useState('');
+  const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [confirmDel, setConfirmDel] = useState(false);
+
+  async function save() {
+    const bad = pinProblem(pin);
+    if (bad) return setErr(bad);
+    if (pin !== pin2) return setErr('I due PIN non sono uguali.');
+    setErr(null);
+    try {
+      set({ me: await api.setPin(pin) });
+      setMsg('PIN salvato.');
+      setOpen(false);
+      setPin('');
+      setPin2('');
+    } catch (e) {
+      setErr(e instanceof ApiError ? (e.userMessage ?? 'Non riuscito') : 'Non riuscito');
+    }
+  }
+
+  return (
+    <>
+      <h3>PIN</h3>
+      <p className="dim small">
+        Per entrare senza passkey: nome utente <code>{me.username}</code> (o il tuo nome) e un PIN di almeno 6 cifre. Dopo 5 errori
+        l'account si blocca per 15 minuti. La passkey resta più sicura.
+      </p>
+      {me.hasPin && !open && (
+        <div className="row">
+          <span className="grow small ok">PIN impostato</span>
+          <button onClick={() => (setOpen(true), setMsg(null))}>Cambia PIN</button>
+          {confirmDel ? (
+            <>
+              <button
+                className="danger"
+                onClick={() =>
+                  void api.clearPin().then((m) => {
+                    set({ me: m });
+                    setConfirmDel(false);
+                    setMsg('PIN tolto.');
+                  })
+                }
+              >
+                Togli
+              </button>
+              <button onClick={() => setConfirmDel(false)}>No</button>
+            </>
+          ) : (
+            <button onClick={() => setConfirmDel(true)}>Togli PIN…</button>
+          )}
+        </div>
+      )}
+      {!me.hasPin && !open && <button onClick={() => (setOpen(true), setMsg(null))}>Imposta un PIN</button>}
+      {open && (
+        <div className="row wrap">
+          <input
+            value={pin}
+            onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
+            placeholder="Nuovo PIN (6-12 cifre)"
+            type="password"
+            inputMode="numeric"
+            autoComplete="new-password"
+            maxLength={12}
+          />
+          <input
+            value={pin2}
+            onChange={(e) => setPin2(e.target.value.replace(/\D/g, ''))}
+            placeholder="Ripeti il PIN"
+            type="password"
+            inputMode="numeric"
+            autoComplete="new-password"
+            maxLength={12}
+          />
+          <button className="primary" disabled={pin.length < 6 || pin2.length < 6} onClick={() => void save()}>
+            Salva PIN
+          </button>
+          <button onClick={() => (setOpen(false), setErr(null))}>Annulla</button>
+        </div>
+      )}
+      {err && <p className="error small">{err}</p>}
+      {msg && <p className="ok small">{msg}</p>}
     </>
   );
 }

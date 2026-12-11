@@ -18,7 +18,8 @@ const canPickOutput = typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in 
 export function SettingsModal() {
   const set = useApp((s) => s.set);
   const [tab, setTab] = useState<'audio' | 'sounds' | 'app' | 'account' | 'admin'>('audio');
-  const isAdmin = useApp((s) => s.me?.role === 'admin');
+  // la scheda di gestione la vede chi può fare almeno una cosa lì dentro
+  const canManage = useApp((s) => !!s.me && (s.me.role === 'admin' || s.me.perms.invites || s.me.perms.channels || s.me.perms.users));
   const close = () => set({ settingsOpen: false });
 
   useEffect(() => {
@@ -40,7 +41,7 @@ export function SettingsModal() {
           <button className={tab === 'app' ? 'active' : ''} onClick={() => setTab('app')}>
             App
           </button>
-          {isAdmin && (
+          {canManage && (
             <button className={tab === 'admin' ? 'active' : ''} onClick={() => setTab('admin')}>
               Admin
             </button>
@@ -281,7 +282,7 @@ function SoundSettings() {
   const sounds = useApp((x) => x.sounds);
   const users = useApp((x) => x.users);
   const mine = users.find((u) => u.id === me.id);
-  const isAdmin = me.role === 'admin';
+  const isAdmin = me.perms.muteOthers; // può spegnere i suoni degli altri
   const short = sounds.filter((x) => x.durationMs <= LIMITS.entryMaxMs + 60);
   const [err, setErr] = useState<string | null>(null);
 
@@ -316,15 +317,21 @@ function SoundSettings() {
   return (
     <div className="settings">
       <h3>I miei suoni</h3>
-      <p className="dim small">Partono per tutti quando entri o esci da un canale. Vanno bene i suoni fino a {LIMITS.entryMaxMs / 1000} secondi.</p>
-      <label className="field">
-        <span>Quando entro</span>
-        <SoundSelect kind="entrySoundId" value={mine?.entrySoundId ?? null} />
-      </label>
-      <label className="field">
-        <span>Quando esco</span>
-        <SoundSelect kind="exitSoundId" value={mine?.exitSoundId ?? null} />
-      </label>
+      {me.perms.entrySound ? (
+        <>
+          <p className="dim small">Partono per tutti quando entri o esci da un canale. Vanno bene i suoni fino a {LIMITS.entryMaxMs / 1000} secondi.</p>
+          <label className="field">
+            <span>Quando entro</span>
+            <SoundSelect kind="entrySoundId" value={mine?.entrySoundId ?? null} />
+          </label>
+          <label className="field">
+            <span>Quando esco</span>
+            <SoundSelect kind="exitSoundId" value={mine?.exitSoundId ?? null} />
+          </label>
+        </>
+      ) : (
+        <p className="dim small">Il tuo gruppo non può avere un suono d'ingresso.</p>
+      )}
       {err && <p className="error">{err}</p>}
 
       <h3>Cosa sento io</h3>

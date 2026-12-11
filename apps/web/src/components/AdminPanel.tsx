@@ -1,6 +1,19 @@
 import { useEffect, useState } from 'react';
 import { ArrowDown, ArrowUp, Copy, Pencil, Trash2 } from 'lucide-react';
-import type { AdminInvite, AdminUser, CreatedInvite, InviteKind } from '@brusio/shared';
+import {
+  canModerate,
+  DEFAULT_PERMS,
+  GROUP_LABEL,
+  GROUPS,
+  LOWER_GROUPS,
+  PERM_INFO,
+  type AdminInvite,
+  type AdminUser,
+  type CreatedInvite,
+  type InviteKind,
+  type Perms,
+  type Role,
+} from '@brusio/shared';
 import { api, ApiError } from '../lib/api';
 import { useApp } from '../lib/store';
 import { Avatar } from './Avatar';
@@ -20,18 +33,115 @@ async function copy(text: string) {
 
 export function AdminPanel() {
   const [err, setErr] = useState<string | null>(null);
+  const me = useApp((s) => s.me)!;
+  const p = me.perms;
   return (
     <div className="settings">
-      <Invites onError={setErr} />
-      <Users onError={setErr} />
-      <Channels onError={setErr} />
       {err && <p className="error">{err}</p>}
+      {p.invites && <Invites onError={setErr} />}
+      {(p.users || me.role === 'admin') && <Users onError={setErr} />}
+      {p.channels && <Channels onError={setErr} />}
+      {me.role === 'admin' && <Permissions onError={setErr} />}
     </div>
   );
 }
 
+/** gruppi che posso assegnare (a una persona o a un invito) */
+function assignable(me: Role, forInvite: boolean): Role[] {
+  if (me === 'admin') return forInvite ? ['moderatore', ...LOWER_GROUPS] : GROUPS;
+  return LOWER_GROUPS;
+}
+
+function Permissions({ onError }: { onError: (s: string | null) => void }) {
+  const [perms, setPerms] = useState<Record<Role, Perms> | null>(null);
+  useEffect(() => void api.adminPerms().then(setPerms).catch((e) => onError(errText(e))), []);
+  if (!perms) return null;
+  const save = (g: Role, key: keyof Perms, value: boolean | number) => {
+    onError(null);
+    setPerms({ ...perms, [g]: { ...perms[g], [key]: value } }); // subito a schermo, poi conferma dal server
+    void api.adminSetPerm(g, key, value).then(setPerms).catch((e) => {
+      onError(errText(e));
+      void api.adminPerms().then(setPerms);
+    });
+  };
+  const editable = GROUPS.filter((g) => g !== 'admin');
+  const changed = (g: Role) => PERM_INFO.some((i) => perms[g][i.key] !== DEFAULT_PERMS[g][i.key]);
+  return (
+    <>
+      <h3>Permessi dei gruppi</h3>
+      <p className="dim small">
+        Le modifiche valgono subito, anche per chi è già in un canale. L'admin può sempre tutto. Chi entra con un invito va nel gruppo scelto
+        nell'invito (di solito Amici).
+      </p>
+      <div className="perm-table-wrap">
+        <table className="perm-table">
+          <thead>
+            <tr>
+              <th />
+              {editable.map((g) => (
+                <th key={g}>{GROUP_LABEL[g]}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {PERM_INFO.map((info) => (
+              <tr key={info.key}>
+                <td>{info.label}</td>
+                {editable.map((g) => {
+                  const v = perms[g][info.key];
+                  return (
+                    <td key={g}>
+                      {info.kind === 'bool' ? (
+                        <input
+                          type="checkbox"
+                          checked={v as boolean}
+                          aria-label={`${info.label} · ${GROUP_LABEL[g]}`}
+                          onChange={(e) => save(g, info.key, e.target.checked)}
+                        />
+                      ) : (
+                        <input
+                          type="number"
+                          min={info.min}
+                          max={info.max}
+                          value={v as number}
+                          aria-label={`${info.label} · ${GROUP_LABEL[g]}`}
+                          onChange={(e) => {
+                            const n = Math.round(Number(e.target.value));
+                            if (Number.isFinite(n) && n >= (info.min ?? 0) && n <= (info.max ?? 1e6)) save(g, info.key, n);
+                          }}
+                        />
+                      )}
+                      {info.unit && <span className="dim small"> {info.unit}</span>}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+            <tr>
+              <td className="dim small">Valori di partenza</td>
+              {editable.map((g) => (
+                <td key={g}>
+                  <button
+                    className="link small"
+                    disabled={!changed(g)}
+                    onClick={() => void api.adminResetPerms(g).then(setPerms).catch((e) => onError(errText(e)))}
+                  >
+                    ripristina
+                  </button>
+                </td>
+              ))}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
 function Invites({ onError }: { onError: (s: string | null) => void }) {
+  const me = useApp((s) => s.me)!;
   const [list, setList] = useState<AdminInvite[]>([]);
+  const [group, setGroup] = useState<Role>('amici');
   const [kind, setKind] = useState<InviteKind>('personale');
   const [hours, setHours] = useState(72);
   const [uses, setUses] = useState(15);
@@ -49,7 +159,7 @@ function Invites({ onError }: { onError: (s: string | null) => void }) {
   async function create() {
     onError(null);
     try {
-      const inv = await api.adminCreateInvite(kind, hours, kind === 'gruppo' ? uses : 1, note);
+      const inv = await api.adminCreateInvite(kind, hours, kind === 'gruppo' ? uses : 1, note, group);
       setCreated(inv);
       setCopied(await copy(inv.url));
       setNote('');
@@ -99,6 +209,13 @@ function Invites({ onError }: { onError: (s: string | null) => void }) {
             <option value={20}>fino a 20 persone</option>
           </select>
         )}
+        <select value={group} onChange={(e) => setGroup(e.target.value as Role)} aria-label="Gruppo di chi entra">
+          {assignable(me.role, true).map((g) => (
+            <option key={g} value={g}>
+              entra in: {GROUP_LABEL[g]}
+            </option>
+          ))}
+        </select>
         <button className="primary" onClick={() => void create()}>
           Crea link
         </button>
@@ -124,6 +241,7 @@ function Invites({ onError }: { onError: (s: string | null) => void }) {
                   {i.note ?? (i.kind === 'gruppo' ? 'Invito di gruppo' : 'Invito personale')}{' '}
                   <span className="dim small">
                     · {st}
+                    {i.group !== 'amici' && ` · ${GROUP_LABEL[i.group]}`}
                     {i.kind === 'gruppo' && ` · ${i.uses}/${i.maxUses}`}
                     {st === 'attivo' && ` · scade ${when(i.expiresAt)}`}
                   </span>
@@ -156,15 +274,17 @@ function Users({ onError }: { onError: (s: string | null) => void }) {
   return (
     <>
       <h3>Persone ({list.filter((u) => !u.disabled).length})</h3>
+      <p className="dim small">Il gruppo decide cosa può fare ognuno (vedi «Permessi dei gruppi»).</p>
       <ul className="list">
         {list.map((u) => (
           <li key={u.id} className={u.disabled ? 'disabled' : ''}>
             <Avatar name={u.displayName} userId={u.id} size={32} />
             <span className="grow">
-              {u.displayName} {u.role === 'admin' && <span className="badge">admin</span>}
+              {u.displayName} {u.role !== 'amici' && <span className={`group-pill g-${u.role}`}>{GROUP_LABEL[u.role]}</span>}
               {u.disabled && <span className="badge off">bloccato</span>}
               <span className="dim small block">
-                @{u.username} · {u.passkeys ? `${u.passkeys} passkey` : 'nessuna passkey'} · visto {when(u.lastSeenAt)}
+                @{u.username} · {u.passkeys ? `${u.passkeys} passkey` : 'nessuna passkey'}
+                {u.hasPin && ' · PIN'} · visto {when(u.lastSeenAt)}
               </span>
               {code?.id === u.id && (
                 <span className="small block">
@@ -172,7 +292,25 @@ function Users({ onError }: { onError: (s: string | null) => void }) {
                 </span>
               )}
             </span>
-            {!u.disabled && (
+            {u.id !== me.id && !u.disabled && canModerate(me.role, u.role) && me.perms.users && (
+              <select
+                value={u.role}
+                aria-label={`Gruppo di ${u.displayName}`}
+                onChange={(e) => act(api.adminUpdateUser(u.id, { role: e.target.value as Role }))}
+              >
+                {assignable(me.role, false).map((g) => (
+                  <option key={g} value={g}>
+                    {GROUP_LABEL[g]}
+                  </option>
+                ))}
+              </select>
+            )}
+            {me.role === 'admin' && u.hasPin && (
+              <button title="Toglie il PIN (dimenticato): potrà sceglierne uno nuovo dopo un codice di riserva" onClick={() => act(api.adminClearPin(u.id))}>
+                Togli PIN
+              </button>
+            )}
+            {me.role === 'admin' && !u.disabled && (
               <button
                 title="Codice d'accesso di riserva (PC nuovo, passkey persa)"
                 onClick={() =>
@@ -186,6 +324,7 @@ function Users({ onError }: { onError: (s: string | null) => void }) {
               </button>
             )}
             {u.id !== me.id &&
+              me.role === 'admin' &&
               (confirm === u.id ? (
                 <>
                   <button
@@ -197,12 +336,7 @@ function Users({ onError }: { onError: (s: string | null) => void }) {
                   <button onClick={() => setConfirm(null)}>No</button>
                 </>
               ) : (
-                <>
-                  <button onClick={() => act(api.adminUpdateUser(u.id, { role: u.role === 'admin' ? 'member' : 'admin' }))}>
-                    {u.role === 'admin' ? 'Togli admin' : 'Rendi admin'}
-                  </button>
-                  <button onClick={() => setConfirm(u.id)}>{u.disabled ? 'Sblocca…' : 'Blocca…'}</button>
-                </>
+                <button onClick={() => setConfirm(u.id)}>{u.disabled ? 'Sblocca…' : 'Blocca…'}</button>
               ))}
           </li>
         ))}

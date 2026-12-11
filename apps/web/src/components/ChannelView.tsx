@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import { HeadphoneOff, MicOff, Signal, SignalLow, SignalZero, Volume2 } from 'lucide-react';
+import { HeadphoneOff, MicOff, ShieldBan, Signal, SignalLow, SignalZero, Volume2 } from 'lucide-react';
+import { canModerate, GROUP_LABEL } from '@brusio/shared';
+import { api, ApiError } from '../lib/api';
 import { useApp, useSettings, type VoiceParticipant } from '../lib/store';
 import { applyAllVolumes, join, stopWatching, watch } from '../lib/voice';
 import { StreamStage } from './Stream';
@@ -42,6 +44,7 @@ export function ChannelView() {
         <div className="spacer" />
         <SoundToast />
       </header>
+      {notice && <ChannelNotice text={notice} />}
       <StreamStage />
       <section className="grid">
         {participants.map((p) => (
@@ -82,6 +85,8 @@ function Card({ p }: { p: VoiceParticipant }) {
   const [open, setOpen] = useState(false);
   const shown = useName(p.id, p.name);
   const watching = useApp((s) => s.watching);
+  const canWatch = useApp((s) => !!s.me?.perms.watch);
+  const role = useApp((s) => s.users.find((u) => u.id === p.id)?.role);
 
   return (
     <div className={`card ${p.speaking ? 'speaking' : ''}`} onClick={() => !p.isLocal && setOpen((o) => !o)}>
@@ -90,7 +95,8 @@ function Card({ p }: { p: VoiceParticipant }) {
         <Name userId={p.id} fallback={p.name} />
         {p.isLocal && <span className="dim small"> (tu)</span>}
       </div>
-      {p.streaming && !p.isLocal && (
+      {role && role !== 'amici' && <span className={`group-pill g-${role}`}>{GROUP_LABEL[role]}</span>}
+      {p.streaming && !p.isLocal && canWatch && (
         <button
           className={`watch-btn ${watching === p.id ? 'on' : ''}`}
           onClick={(e) => {
@@ -103,7 +109,15 @@ function Card({ p }: { p: VoiceParticipant }) {
       )}
       {p.streaming && p.isLocal && <span className="live-pill">IN DIRETTA</span>}
       <div className="card-icons">
-        {p.deafened ? <HeadphoneOff size={16} className="bad" /> : p.muted ? <MicOff size={16} className="bad" /> : null}
+        {p.silenced ? (
+          <span title="Silenziato da un moderatore">
+            <ShieldBan size={16} className="bad" />
+          </span>
+        ) : p.deafened ? (
+          <HeadphoneOff size={16} className="bad" />
+        ) : p.muted ? (
+          <MicOff size={16} className="bad" />
+        ) : null}
         <QualityIcon q={p.quality} />
         {p.link && <LinkBadge link={p.link} />}
         {p.ping !== null && (
@@ -137,6 +151,7 @@ function Card({ p }: { p: VoiceParticipant }) {
             </button>
           </div>
           <NicknameField userId={p.id} realName={p.name} />
+          <ModTools p={p} />
         </div>
       )}
     </div>
@@ -171,5 +186,70 @@ function LinkBadge({ link }: { link: import('../lib/p2p').LinkInfo }) {
       {label}
       {link.rtt !== null && ` · ${link.rtt} ms`}
     </span>
+  );
+}
+
+/** strumenti del moderatore sulla scheda: sposta in un altro canale, silenzia/riattiva, scollega */
+function ModTools({ p }: { p: VoiceParticipant }) {
+  const me = useApp((s) => s.me);
+  const channels = useApp((s) => s.channels);
+  const channelId = useApp((s) => s.channelId);
+  const role = useApp((s) => s.users.find((u) => u.id === p.id)?.role);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [confirmKick, setConfirmKick] = useState(false);
+  if (!me || !me.perms.moderate || !role || !canModerate(me.role, role)) return null;
+  const others = channels.filter((c) => c.id !== channelId);
+  const run = (f: Promise<unknown>, ok: string) => {
+    setMsg(null);
+    f.then(() => setMsg(ok)).catch((e: unknown) => setMsg(e instanceof ApiError ? (e.userMessage ?? 'Non riuscito') : 'Non riuscito'));
+  };
+  return (
+    <div className="mod-tools">
+      <span className="small dim">Moderazione</span>
+      {others.length > 0 && (
+        <select
+          value=""
+          onChange={(e) => e.target.value && run(api.modMove(p.id, e.target.value), 'Spostato.')}
+          aria-label="Sposta in un altro canale"
+        >
+          <option value="">Sposta in…</option>
+          {others.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      )}
+      <div className="row">
+        <button onClick={() => run(api.modSilence(p.id, !p.silenced), p.silenced ? 'Può di nuovo parlare.' : 'Silenziato.')}>
+          {p.silenced ? 'Riattiva microfono' : 'Silenzia'}
+        </button>
+        <button
+          className="danger"
+          onClick={() => {
+            if (!confirmKick) return setConfirmKick(true);
+            setConfirmKick(false);
+            run(api.modKick(p.id), 'Scollegato.');
+          }}
+        >
+          {confirmKick ? 'Confermi?' : 'Scollega'}
+        </button>
+      </div>
+      {msg && <span className="small dim">{msg}</span>}
+    </div>
+  );
+}
+
+/** avviso dentro il canale (es. «X ti ha spostato qui»): sparisce da solo */
+function ChannelNotice({ text }: { text: string }) {
+  const set = useApp((s) => s.set);
+  useEffect(() => {
+    const t = setTimeout(() => set({ notice: undefined }), 8000);
+    return () => clearTimeout(t);
+  }, [text, set]);
+  return (
+    <p className="notice" onClick={() => set({ notice: undefined })}>
+      {text}
+    </p>
   );
 }

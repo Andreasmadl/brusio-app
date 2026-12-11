@@ -1,6 +1,7 @@
-import { AccessToken, RoomServiceClient, TrackSource, WebhookReceiver } from 'livekit-server-sdk';
-import type { Channel, PresenceMap, PresenceMember } from '@brusio/shared';
-import { ATTR_DEAFENED, ATTR_DEVICE } from '@brusio/shared';
+import { AccessToken, DataPacket_Kind, RoomServiceClient, TrackSource, WebhookReceiver } from 'livekit-server-sdk';
+import type { Channel, DataMessage, PresenceMap, PresenceMember, Perms } from '@brusio/shared';
+import { ATTR_DEAFENED, ATTR_DEVICE, ATTR_SILENCED, DATA_TOPIC } from '@brusio/shared';
+import { permsOf } from '../perms.js';
 import type { Me } from '@brusio/shared';
 import { config } from '../config.js';
 import { getDb } from '../db/index.js';
@@ -12,19 +13,32 @@ export const webhookReceiver = new WebhookReceiver(config.livekitKey, config.liv
 export const roomName = (channelId: string) => `ch_${channelId}`;
 const channelOf = (room: string) => (room.startsWith('ch_') ? room.slice(3) : null);
 
+/** persone silenziate da un moderatore (fino a che non le riattiva o il server riparte) */
+export const silenced = new Set<string>();
+
+/** cosa può pubblicare: voce se può parlare (e non è silenziato), schermo se può condividere */
+function sourcesFor(userId: string, p: Perms): TrackSource[] {
+  const out: TrackSource[] = [];
+  if (p.speak && !silenced.has(userId)) out.push(TrackSource.MICROPHONE);
+  if (p.share) out.push(TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO);
+  return out;
+}
+
 export async function makeToken(me: Me, channelId: string, deviceId: string): Promise<string> {
+  const p = permsOf(me.role);
   const at = new AccessToken(config.livekitKey, config.livekitSecret, {
     identity: me.id,
     name: me.displayName,
     ttl: '6h',
-    attributes: { [ATTR_DEVICE]: deviceId },
+    attributes: { [ATTR_DEVICE]: deviceId, [ATTR_SILENCED]: silenced.has(me.id) ? '1' : '' },
   });
+  const sources = sourcesFor(me.id, p);
   at.addGrant({
     roomJoin: true,
     room: roomName(channelId),
-    canPublish: true,
-    // voce + condivisione schermo (video e audio del gioco)
-    canPublishSources: [TrackSource.MICROPHONE, TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO],
+    canPublish: sources.length > 0,
+    // voce + condivisione schermo (video e audio del gioco), secondo i permessi del gruppo
+    canPublishSources: sources,
     canSubscribe: true,
     // i "riproduci suono" li manda solo il server: nessun client può fingere o fare spam
     // dati dai client: solo la segnalazione del collegamento diretto (topic brusio.p2p);
@@ -47,6 +61,37 @@ export async function userSessions(userId: string): Promise<{ room: string; chan
     }
   }
   return out;
+}
+
+/** messaggio del server a una sola persona in una stanza */
+export async function sendTo(room: string, userId: string, msg: DataMessage) {
+  await roomService.sendData(room, new TextEncoder().encode(JSON.stringify(msg)), DataPacket_Kind.RELIABLE, {
+    topic: DATA_TOPIC,
+    destinationIdentities: [userId],
+  });
+}
+
+/**
+ * Aggiorna subito i permessi di chi è in voce (gruppo cambiato, silenziato/riattivato): togliere il microfono
+ * dai permessi lo stacca davvero, anche da un client modificato.
+ */
+export async function refreshVoicePerms(userId: string, group: Me['role']) {
+  const p = permsOf(group);
+  const sources = sourcesFor(userId, p);
+  for (const s of await userSessions(userId)) {
+    await roomService
+      .updateParticipant(s.room, userId, {
+        attributes: { [ATTR_SILENCED]: silenced.has(userId) ? '1' : '' },
+        permission: {
+          canSubscribe: true,
+          canPublish: sources.length > 0,
+          canPublishSources: sources,
+          canPublishData: true,
+          canUpdateMetadata: true,
+        },
+      })
+      .catch(() => {});
+  }
 }
 
 /** toglie la persona da tutte le stanze (l'altro dispositivo riceve "PARTICIPANT_REMOVED") */

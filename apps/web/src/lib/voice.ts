@@ -14,7 +14,7 @@ import {
   AudioPresets,
   ScreenSharePresets,
 } from 'livekit-client';
-import { ATTR_DEAFENED, ATTR_PING, ATTR_WATCHING, DATA_TOPIC, type DataMessage } from '@brusio/shared';
+import { ATTR_DEAFENED, ATTR_PING, ATTR_SILENCED, ATTR_WATCHING, DATA_TOPIC, type DataMessage } from '@brusio/shared';
 import { micEngine } from '../audio/engine';
 import { api, ApiError } from './api';
 import { onSoundMessage, playPresenceSound } from './sounds';
@@ -110,14 +110,15 @@ function snapshot() {
       id: p.identity,
       name: p.name || p.identity,
       isLocal,
-      speaking: isLocal ? app().localOpen && !app().muted : p.isSpeaking,
-      muted: isLocal ? app().muted : !mic || mic.isMuted,
+      speaking: isLocal ? app().localOpen && !app().muted && app().canSpeak : p.isSpeaking,
+      muted: isLocal ? app().muted || !app().canSpeak : !mic || mic.isMuted,
       deafened: p.attributes[ATTR_DEAFENED] === '1',
       quality: qualityName(p.connectionQuality),
       streaming: !!screen && !screen.isMuted,
       watchers: all.filter((o) => o !== p && o.attributes[ATTR_WATCHING] === p.identity).map((o) => o.identity),
       ping: isLocal ? myPing : Number(p.attributes[ATTR_PING]) || null,
       link: isLocal ? null : p2p.linkInfo(p.identity),
+      silenced: p.attributes[ATTR_SILENCED] === '1',
     });
   }
   // la persona che guardavo ha smesso di condividere o è uscita
@@ -143,7 +144,7 @@ export function applyAllVolumes() {
 p2p.initP2P({
   room: () => room,
   myId: () => room?.localParticipant.identity,
-  micTrack: () => micEngine.track ?? null,
+  micTrack: directMic,
   myPing: () => myPing,
   theirPing: (id) => Number(room?.remoteParticipants.get(id)?.attributes[ATTR_PING]) || null,
   volume: (id) => (app().deafened ? 0 : (settings().userVolumes[id] ?? 1)),
@@ -225,6 +226,11 @@ export async function join(channelId: string, takeover = false) {
         try {
           const m = JSON.parse(new TextDecoder().decode(payload)) as DataMessage;
           if (m.t === 'sound') onSoundMessage(m);
+          else if (m.t === 'kick') kickedBy = m.byName;
+          else if (m.t === 'move') {
+            const ch = app().channels.find((c) => c.id === m.channelId)?.name ?? 'un altro canale';
+            void join(m.channelId).then(() => app().set({ notice: `${m.byName} ti ha spostato in «${ch}».` }));
+          }
         } catch {
           /* messaggio non valido */
         }
@@ -252,13 +258,21 @@ export async function join(channelId: string, takeover = false) {
         snapshot();
       })
       .on(RoomEvent.ParticipantAttributesChanged, snapshot)
+      // un moderatore mi ha silenziato/riattivato o il mio gruppo è cambiato: il server cambia i permessi
+      .on(RoomEvent.ParticipantPermissionsChanged, (_prev, p) => {
+        if (p === r.localParticipant) void syncMic(r);
+        snapshot();
+      })
       .on(RoomEvent.ConnectionQualityChanged, snapshot)
       .on(RoomEvent.Reconnecting, () => app().set({ conn: 'reconnecting' }))
       .on(RoomEvent.Reconnected, () => app().set({ conn: 'connected' }))
       .on(RoomEvent.Disconnected, (reason) => {
         if (room !== r) return;
         void cleanup('idle');
-        if (reason === DisconnectReason.DUPLICATE_IDENTITY || reason === DisconnectReason.PARTICIPANT_REMOVED) {
+        if (kickedBy) {
+          app().set({ notice: `${kickedBy} ti ha scollegato dal canale.` });
+          kickedBy = null;
+        } else if (reason === DisconnectReason.DUPLICATE_IDENTITY || reason === DisconnectReason.PARTICIPANT_REMOVED) {
           app().set({ notice: 'Ora sei collegato da un altro dispositivo.' });
         }
       });
@@ -271,17 +285,7 @@ export async function join(channelId: string, takeover = false) {
     }
     syncSubscriptions();
 
-    const mediaTrack = micEngine.track;
-    if (!mediaTrack) throw new Error('microfono non disponibile');
-    localTrack = new LocalAudioTrack(mediaTrack, undefined, true);
-    await r.localParticipant.publishTrack(localTrack, {
-      source: Track.Source.Microphone,
-      dtx: true,
-      red: true,
-      audioPreset: { maxBitrate: 64_000 }, // la voce al massimo per Opus mono; DTX e RED la tengono leggera
-      forceStereo: false,
-    });
-    if (app().muted || app().deafened) await localTrack.mute();
+    await syncMic(r);
     if (app().deafened) await r.localParticipant.setAttributes({ [ATTR_DEAFENED]: '1' });
     await r.startAudio().catch(() => {});
     applyAllVolumes();
@@ -301,6 +305,52 @@ export async function join(channelId: string, takeover = false) {
   }
 }
 
+let kickedBy: string | null = null;
+
+/** posso pubblicare il microfono? (permessi LiveKit decisi dal server: lista vuota = tutto permesso) */
+function micAllowed(r: Room): boolean {
+  const p = r.localParticipant.permissions;
+  if (!p) return app().me?.perms.speak ?? true;
+  if (!p.canPublish) return false;
+  return p.canPublishSources.length === 0 || p.canPublishSources.includes(2 as never); // 2 = MICROPHONE
+}
+
+/** pubblica o toglie il microfono secondo i permessi (all'ingresso e quando un moderatore li cambia) */
+let micBusy: Promise<void> = Promise.resolve();
+function syncMic(r: Room): Promise<void> {
+  micBusy = micBusy.then(async () => {
+    if (room !== r) return;
+    const allowed = micAllowed(r);
+    app().set({ canSpeak: allowed });
+    if (allowed && !localTrack) {
+      const mediaTrack = micEngine.track;
+      if (!mediaTrack) throw new Error('microfono non disponibile');
+      const t = new LocalAudioTrack(mediaTrack, undefined, true);
+      await r.localParticipant.publishTrack(t, {
+        source: Track.Source.Microphone,
+        dtx: true,
+        red: true,
+        audioPreset: { maxBitrate: 64_000 }, // la voce al massimo per Opus mono; DTX e RED la tengono leggera
+        forceStereo: false,
+      });
+      localTrack = t;
+      if (app().muted || app().deafened) await t.mute();
+    } else if (!allowed && localTrack) {
+      const t = localTrack;
+      localTrack = null;
+      await r.localParticipant.unpublishTrack(t, false).catch(() => {});
+    }
+    p2p.refreshMic();
+  });
+  return micBusy;
+}
+
+/** la voce da mandare in diretto: niente se sono muto, ho le cuffie spente o non posso parlare */
+function directMic(): MediaStreamTrack | null {
+  if (app().muted || app().deafened || !app().canSpeak) return null;
+  return micEngine.track ?? null;
+}
+
 async function cleanup(conn: 'idle' | 'error', err?: string) {
   ready = false;
   if (pingTimer) clearInterval(pingTimer);
@@ -313,7 +363,7 @@ async function cleanup(conn: 'idle' | 'error', err?: string) {
   if (r) await r.disconnect().catch(() => {});
   if (audioBox) audioBox.replaceChildren();
   await micEngine.release(HOLDER);
-  app().set({ channelId: null, conn, connError: err, participants: [], localOpen: false, watching: null, sharing: false });
+  app().set({ channelId: null, conn, connError: err, participants: [], localOpen: false, watching: null, sharing: false, canSpeak: true });
 }
 
 export async function leave() {
@@ -326,6 +376,7 @@ export async function setMuted(muted: boolean) {
   if (!muted && app().deafened) await setDeafened(false);
   app().set({ muted });
   if (localTrack) await (muted ? localTrack.mute() : localTrack.unmute());
+  p2p.refreshMic(); // anche la voce in diretto si ferma
   snapshot();
 }
 
@@ -333,6 +384,7 @@ export async function setDeafened(deafened: boolean) {
   app().set({ deafened });
   applyAllVolumes();
   if (localTrack) await (deafened || app().muted ? localTrack.mute() : localTrack.unmute());
+  p2p.refreshMic();
   await room?.localParticipant.setAttributes({ [ATTR_DEAFENED]: deafened ? '1' : '' }).catch(() => {});
   snapshot();
 }

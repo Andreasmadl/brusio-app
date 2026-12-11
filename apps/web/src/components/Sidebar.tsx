@@ -98,7 +98,10 @@ function UserBar() {
   const localOpen = useApp((s) => s.localOpen);
   const inRoom = useApp((s) => s.conn === 'connected');
   const set = useApp((s) => s.set);
-  const speaking = inRoom && localOpen && !muted;
+  const canSpeak = useApp((s) => s.canSpeak);
+  const silenced = useApp((s) => !!s.participants.find((p) => p.isLocal)?.silenced);
+  const speaking = inRoom && localOpen && !muted && canSpeak;
+  const micTitle = !inRoom || canSpeak ? (muted ? 'Riattiva microfono' : 'Muta microfono') : silenced ? 'Silenziato da un moderatore' : 'Il tuo gruppo può solo ascoltare';
 
   return (
     <div className="userbar">
@@ -107,8 +110,13 @@ function UserBar() {
         <div>{me.displayName}</div>
         <div className="dim small">@{me.username}</div>
       </div>
-      <button className={`icon ${muted ? 'off' : ''}`} onClick={() => void setMuted(!muted)} title={muted ? 'Riattiva microfono' : 'Muta microfono'}>
-        {muted ? <MicOff size={18} /> : <Mic size={18} />}
+      <button
+        className={`icon ${muted || (inRoom && !canSpeak) ? 'off' : ''}`}
+        disabled={inRoom && !canSpeak}
+        onClick={() => void setMuted(!muted)}
+        title={micTitle}
+      >
+        {muted || (inRoom && !canSpeak) ? <MicOff size={18} /> : <Mic size={18} />}
       </button>
       <button className={`icon ${deafened ? 'off' : ''}`} onClick={() => void setDeafened(!deafened)} title={deafened ? 'Riattiva audio' : 'Disattiva audio (deafen)'}>
         {deafened ? <HeadphoneOff size={18} /> : <Headphones size={18} />}

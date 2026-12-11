@@ -1,12 +1,111 @@
 // Tipi e protocollo condivisi tra server e client di Brusio.
 
-export type Role = 'admin' | 'member';
+/** Gruppo di permessi di una persona (in API si chiama ancora «role») */
+export type Role = 'admin' | 'moderatore' | 'amici' | 'ospiti' | 'indesiderati';
+export const GROUPS: Role[] = ['admin', 'moderatore', 'amici', 'ospiti', 'indesiderati'];
+export const GROUP_LABEL: Record<Role, string> = {
+  admin: 'Admin',
+  moderatore: 'Moderatori',
+  amici: 'Amici',
+  ospiti: 'Ospiti',
+  indesiderati: 'Indesiderati',
+};
+/** gruppi che un moderatore può gestire (spostare persone tra questi, creare inviti per questi) */
+export const LOWER_GROUPS: Role[] = ['amici', 'ospiti', 'indesiderati'];
+
+/** Cosa può fare un gruppo. Sì/no, tranne i numeri (attesa dei suoni, quanti suoni caricare). */
+export interface Perms {
+  /** entrare nei canali vocali (anche solo per ascoltare) */
+  join: boolean;
+  /** parlare (microfono) */
+  speak: boolean;
+  /** condividere il proprio schermo */
+  share: boolean;
+  /** guardare gli stream degli altri */
+  watch: boolean;
+  /** far partire i suoni della soundboard */
+  play: boolean;
+  /** attesa tra un suono e l'altro, secondi (0 = nessuna) */
+  cooldownSec: number;
+  /** caricare suoni */
+  upload: boolean;
+  /** quanti suoni può avere caricati */
+  maxSounds: number;
+  /** scegliere il proprio suono d'ingresso e d'uscita */
+  entrySound: boolean;
+  /** spegnere per sé i suoni degli altri (soundboard, ingressi) e abbassarli a zero */
+  muteOthers: boolean;
+  /** eliminare i suoni caricati da altri */
+  deleteAny: boolean;
+  /** creare inviti */
+  invites: boolean;
+  /** creare, rinominare, spostare ed eliminare canali */
+  channels: boolean;
+  /** cambiare gruppo alle persone (amici/ospiti/indesiderati) */
+  users: boolean;
+  /** spostare le persone tra i canali, scollegarle, silenziarle e riattivarle */
+  moderate: boolean;
+}
+
+export type PermKey = keyof Perms;
+/** per la tabella dei permessi: etichetta, tipo e limiti */
+export const PERM_INFO: { key: PermKey; label: string; kind: 'bool' | 'number'; min?: number; max?: number; unit?: string }[] = [
+  { key: 'join', label: 'Entrare nei canali', kind: 'bool' },
+  { key: 'speak', label: 'Parlare', kind: 'bool' },
+  { key: 'share', label: 'Condividere lo schermo', kind: 'bool' },
+  { key: 'watch', label: 'Guardare gli stream', kind: 'bool' },
+  { key: 'play', label: 'Usare la soundboard', kind: 'bool' },
+  { key: 'cooldownSec', label: 'Attesa tra i suoni', kind: 'number', min: 0, max: 60, unit: 's' },
+  { key: 'upload', label: 'Caricare suoni', kind: 'bool' },
+  { key: 'maxSounds', label: 'Suoni caricabili', kind: 'number', min: 0, max: 200 },
+  { key: 'entrySound', label: "Suono d'ingresso/uscita", kind: 'bool' },
+  { key: 'muteOthers', label: 'Spegnere i suoni degli altri (per sé)', kind: 'bool' },
+  { key: 'deleteAny', label: 'Eliminare suoni altrui', kind: 'bool' },
+  { key: 'invites', label: 'Creare inviti', kind: 'bool' },
+  { key: 'channels', label: 'Gestire i canali', kind: 'bool' },
+  { key: 'users', label: 'Cambiare gruppo alle persone', kind: 'bool' },
+  { key: 'moderate', label: 'Spostare, silenziare, scollegare', kind: 'bool' },
+];
+
+const ALL: Perms = {
+  join: true, speak: true, share: true, watch: true, play: true, cooldownSec: 0, upload: true, maxSounds: 100,
+  entrySound: true, muteOthers: true, deleteAny: true, invites: true, channels: true, users: true, moderate: true,
+};
+/** permessi di partenza (scelti l'11/12/2026); l'admin li cambia dal pannello, tranne quelli dell'admin */
+export const DEFAULT_PERMS: Record<Role, Perms> = {
+  admin: ALL,
+  moderatore: { ...ALL, maxSounds: 40 },
+  amici: { ...ALL, maxSounds: 40, deleteAny: false, muteOthers: false, invites: false, channels: false, users: false, moderate: false },
+  ospiti: {
+    join: true, speak: true, share: false, watch: true, play: true, cooldownSec: 5, upload: false, maxSounds: 0,
+    entrySound: false, muteOthers: false, deleteAny: false, invites: false, channels: false, users: false, moderate: false,
+  },
+  indesiderati: {
+    join: true, speak: false, share: false, watch: false, play: false, cooldownSec: 0, upload: false, maxSounds: 0,
+    entrySound: false, muteOthers: false, deleteAny: false, invites: false, channels: false, users: false, moderate: false,
+  },
+};
 
 export interface Me {
   id: string;
   username: string;
   displayName: string;
   role: Role;
+  /** permessi del mio gruppo */
+  perms: Perms;
+  /** ho un PIN per entrare senza passkey */
+  hasPin: boolean;
+}
+
+/** regole del PIN: solo cifre, da 6 a 12, niente sequenze banali */
+export const PIN_RULES = { min: 6, max: 12 } as const;
+export function pinProblem(pin: string): string | null {
+  if (!/^\d+$/.test(pin)) return 'Il PIN deve contenere solo cifre.';
+  if (pin.length < PIN_RULES.min || pin.length > PIN_RULES.max) return `Il PIN deve avere da ${PIN_RULES.min} a ${PIN_RULES.max} cifre.`;
+  if (/^(\d)\1+$/.test(pin)) return 'Troppo facile: tutte cifre uguali.';
+  const asc = '0123456789012345678', desc = '9876543210987654321';
+  if (asc.includes(pin) || desc.includes(pin)) return 'Troppo facile: cifre in fila.';
+  return null;
 }
 
 export interface Channel {
@@ -47,6 +146,8 @@ export interface Sound {
 export interface PublicUser {
   id: string;
   displayName: string;
+  /** gruppo (serve per mostrare chi è moderatore e per i controlli di moderazione) */
+  role: Role;
   entrySoundId: string | null;
   exitSoundId: string | null;
   /** foto profilo: nome del file sotto /avatars/ (null = iniziali) */
@@ -59,7 +160,9 @@ export type ServerEvent =
   | { type: 'channels'; channels: Channel[] }
   /** libreria dei suoni o profili cambiati: ricaricare */
   | { type: 'sounds' }
-  | { type: 'users' };
+  | { type: 'users' }
+  /** gruppi o permessi cambiati: ricaricare /api/me (e gli utenti) */
+  | { type: 'perms' };
 
 /** Attributi LiveKit che ogni partecipante imposta su di sé */
 export const ATTR_DEAFENED = 'brusio.deaf';
@@ -78,7 +181,20 @@ export interface AlreadyConnected {
 
 /** Messaggi sul data channel di LiveKit (li manda SOLO il server) */
 export const DATA_TOPIC = 'brusio';
-export type DataMessage = { t: 'sound'; soundId: string; file: string; by: string; byName: string; name: string };
+export type DataMessage =
+  | { t: 'sound'; soundId: string; file: string; by: string; byName: string; name: string }
+  /** a una sola persona: un moderatore ti sposta in un altro canale */
+  | { t: 'move'; channelId: string; byName: string }
+  /** a una sola persona: un moderatore ti scollega (arriva subito prima della disconnessione) */
+  | { t: 'kick'; byName: string };
+
+/** Attributo messo dal SERVER: «1» = silenziato da un moderatore (il microfono gli è stato tolto) */
+export const ATTR_SILENCED = 'brusio.silenced';
+/** un moderatore può agire solo su chi sta in un gruppo «sotto» di lui; l'admin su tutti tranne sé */
+export function canModerate(actor: Role, target: Role): boolean {
+  if (actor === 'admin') return true;
+  return actor === 'moderatore' && LOWER_GROUPS.includes(target);
+}
 
 export const LIMITS = {
   /** durata massima di un suono della soundboard, ms */
@@ -124,6 +240,7 @@ export interface AdminUser {
   createdAt: number;
   disabled: boolean;
   passkeys: number;
+  hasPin: boolean;
   lastSeenAt: number | null;
 }
 
@@ -132,6 +249,8 @@ export type InviteKind = 'personale' | 'gruppo';
 export interface AdminInvite {
   id: string;
   kind: InviteKind;
+  /** gruppo in cui entra chi usa il link */
+  group: Role;
   /** chi è entrato con questo link */
   joined: string[];
   note: string | null;

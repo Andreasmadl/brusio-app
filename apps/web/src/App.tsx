@@ -39,6 +39,11 @@ export function App() {
       else if (ev.type === 'presence') set({ presence: ev.presence });
       else if (ev.type === 'sounds') void refreshSounds().catch(() => {});
       else if (ev.type === 'users') void refreshUsers().catch(() => {});
+      else if (ev.type === 'perms') {
+        // gruppo o permessi cambiati: rileggo chi sono (permessi) e gli altri (gruppi)
+        void api.me().then((me) => set({ me })).catch(() => {});
+        void refreshUsers().catch(() => {});
+      }
     };
     es.onerror = () => {
       // se la sessione è scaduta torna al login

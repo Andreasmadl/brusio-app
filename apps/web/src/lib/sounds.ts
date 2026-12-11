@@ -83,22 +83,22 @@ export async function refreshUsers() {
 const soundById = (id: string | null) => (id ? useApp.getState().sounds.find((s) => s.id === id) : undefined);
 const userById = (id: string): PublicUser | undefined => useApp.getState().users.find((u) => u.id === id);
 
-/** solo l'admin può spegnere i suoni (decisione di Andreas): per gli altri valgono sempre accesi */
-const isAdmin = () => useApp.getState().me?.role === 'admin';
-/** volume minimo dei suoni per chi non è admin */
+/** spegnere i suoni degli altri (e abbassarli a zero) è un permesso del gruppo: per gli altri valgono sempre accesi */
+export const canMuteOthers = () => !!useApp.getState().me?.perms.muteOthers;
+/** volume minimo dei suoni per chi non ha quel permesso */
 export const MIN_SOUND_VOLUME = 0.2;
 export const soundVolume = () => {
   const v = useSettings.getState().settings.soundboardVolume;
-  return isAdmin() ? v : Math.max(v, MIN_SOUND_VOLUME);
+  return canMuteOthers() ? v : Math.max(v, MIN_SOUND_VOLUME);
 };
 
 /** messaggio "riproduci" arrivato dal server sul data channel */
-export function onSoundMessage(m: DataMessage) {
+export function onSoundMessage(m: Extract<DataMessage, { t: 'sound' }>) {
   const st = useSettings.getState().settings;
   const app = useApp.getState();
   app.set({ lastSound: { by: m.byName, byId: m.by, name: m.name, soundId: m.soundId, at: Date.now() } });
   if (app.deafened) return;
-  if (isAdmin() && (!st.soundboardEnabled || st.mutedSoundboardUsers.includes(m.by))) return;
+  if (canMuteOthers() && (!st.soundboardEnabled || st.mutedSoundboardUsers.includes(m.by))) return;
   void playFile(m.file, soundVolume());
 }
 
@@ -106,7 +106,7 @@ export function onSoundMessage(m: DataMessage) {
 export function playPresenceSound(userId: string, kind: 'entry' | 'exit') {
   const st = useSettings.getState().settings;
   if (useApp.getState().deafened) return;
-  if (isAdmin() && (!st.entrySoundsEnabled || st.mutedEntryUsers.includes(userId))) return;
+  if (canMuteOthers() && (!st.entrySoundsEnabled || st.mutedEntryUsers.includes(userId))) return;
   const u = userById(userId);
   const s = soundById(kind === 'entry' ? (u?.entrySoundId ?? null) : (u?.exitSoundId ?? null));
   if (s) void playFile(s.file, soundVolume());
