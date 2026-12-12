@@ -230,7 +230,10 @@ export function applyP2PVolumes() {
 function setState(p: Peer, state: LinkState, via: LinkVia | null = p.info.via, rtt: number | null = p.info.rtt) {
   const was = p.info.state;
   p.info = { state, via, rtt };
-  if (state !== was) applyVolume(p);
+  if (state !== was) {
+    applyVolume(p);
+    if (state !== 'prova') diag(`voce ${p.id}: ${state}${via ? ` (${via})` : ''}${rtt != null ? `, ${rtt} ms` : ''}`);
+  }
   host?.changed();
 }
 

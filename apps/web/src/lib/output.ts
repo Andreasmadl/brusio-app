@@ -1,6 +1,7 @@
 // Uscita audio: UN SOLO punto da cui esce tutto (voce dal server, voce in diretto, suoni, notifiche, stream),
 // così il dispositivo scelto vale sempre e per tutto. Prima ogni parte aveva la sua uscita: uscendo e
 // rientrando nel canale una tornava su quella predefinita anche con le cuffie ancora selezionate.
+import { api } from './api';
 import { useSettings } from './store';
 
 type SinkContext = AudioContext & { setSinkId(id: string): Promise<void>; readonly sinkId: string };
@@ -18,6 +19,7 @@ let bus: AudioNode | null = null;
 const elements = new Set<HTMLMediaElement>();
 /** il dispositivo scelto è scollegato: intanto si usa quello predefinito */
 let missing = false;
+let logged = '';
 
 const chosen = () => {
   const id = canPickOutput ? useSettings.getState().settings.outputDeviceId : '';
@@ -99,7 +101,13 @@ export function applyOutput(): Promise<void> {
       }
     }
     const target = missing ? '' : id;
-    await sinkContext(target);
+    const ok = await sinkContext(target);
+    // nel registro del server solo il tipo di uscita (mai il nome): serve a capire chi sente dei salti
+    const now = missing ? 'predefinita perché quella scelta è scollegata' : !ok ? 'scelta non accettata dal browser' : id ? 'quella scelta' : 'predefinita';
+    if (ctx && now !== logged) {
+      logged = now;
+      void api.diag(`uscita: ${now}`);
+    }
     await Promise.all([...elements].map((el) => sinkElement(el, target)));
   });
   return queue;

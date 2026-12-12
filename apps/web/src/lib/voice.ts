@@ -291,6 +291,10 @@ export async function join(channelId: string, takeover = false, opts: { silent?:
       stopLocalTrackOnUnpublish: false,
       disconnectOnPageLeave: true,
     });
+    // L'uscita è solo di lib/output.ts. A ogni cambio nell'elenco dei dispositivi LiveKit rimetterebbe da solo
+    // quella predefinita, e la voce salterebbe tra casse e cuffie.
+    const switchDevice = r.switchActiveDevice.bind(r);
+    r.switchActiveDevice = async (kind, id, exact) => (kind === 'audiooutput' ? true : switchDevice(kind, id, exact));
     room = r;
     (globalThis as { __brusioRoom?: Room }).__brusioRoom = r; // per la diagnostica dalla console
 
