@@ -11,10 +11,10 @@ import { ChannelsSettings, InvitesSettings, MembersSettings, More, RolesSettings
 import { SoundsAdmin } from './Soundboard';
 import { CHIMES, chime } from '../lib/chimes';
 import { useApp, useSettings, type Settings } from '../lib/store';
-import { leave, setOutputDevice } from '../lib/voice';
+import { canPickOutput } from '../lib/output';
+import { leave } from '../lib/voice';
 
 const HOLDER = 'settings';
-const canPickOutput = typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype;
 
 type Section = 'account' | 'profile' | 'audio' | 'sounds' | 'keys' | 'app' | 'server' | 'roles' | 'channels' | 'members' | 'invites' | 'soundadmin';
 
@@ -191,16 +191,13 @@ function AudioSettings() {
     patch(p);
     const next = { ...useSettings.getState().settings };
     void micEngine.update(next).catch((e: Error) => setMicErr(e.message));
-    if (p.outputDeviceId !== undefined) {
-      void setOutputDevice(p.outputDeviceId);
-      if (testing) micEngine.setMonitor(true, p.outputDeviceId);
-    }
+    if (p.outputDeviceId !== undefined && testing) micEngine.setMonitor(true, p.outputDeviceId);
   }
 
   function toggleTest() {
     const on = !testing;
     setTesting(on);
-    micEngine.setMonitor(on, s.outputDeviceId);
+    micEngine.setMonitor(on, canPickOutput ? s.outputDeviceId : undefined);
   }
 
   const inputs = devices.filter((d) => d.kind === 'audioinput');
@@ -228,7 +225,7 @@ function AudioSettings() {
         <label className="field">
           <span>Uscita audio</span>
           <select
-            value={s.outputDeviceId}
+            value={canPickOutput ? s.outputDeviceId : 'default'}
             disabled={!canPickOutput}
             onChange={(e) => update({ outputDeviceId: e.target.value }, false)}
             title={canPickOutput ? '' : 'Questo browser non permette di scegliere l’uscita'}
@@ -241,7 +238,11 @@ function AudioSettings() {
                   {d.label || 'Uscita'}
                 </option>
               ))}
+            {canPickOutput && s.outputDeviceId !== 'default' && outputs.some((d) => d.deviceId) && !outputs.some((d) => d.deviceId === s.outputDeviceId) && (
+              <option value={s.outputDeviceId}>Uscita scelta (ora scollegata)</option>
+            )}
           </select>
+          {!canPickOutput && <span className="dim small">Safari usa sempre l’uscita del sistema: cambiala da lì, oppure usa Chrome o Edge.</span>}
         </label>
       </div>
 

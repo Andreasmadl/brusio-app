@@ -15,11 +15,19 @@ export function ContextMenu() {
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
 
   useLayoutEffect(() => {
-    if (!menu || !ref.current) return setPos(null);
-    const r = ref.current.getBoundingClientRect();
-    const x = Math.min(menu.x, window.innerWidth - r.width - 8);
-    const y = Math.min(menu.y, window.innerHeight - r.height - 8);
-    setPos({ x: Math.max(8, x), y: Math.max(8, y) });
+    const el = ref.current;
+    if (!menu || !el) return setPos(null);
+    const place = () => {
+      const r = el.getBoundingClientRect();
+      const x = Math.min(menu.x, window.innerWidth - r.width - 8);
+      const y = Math.min(menu.y, window.innerHeight - r.height - 8);
+      setPos({ x: Math.max(8, x), y: Math.max(8, y) });
+    };
+    place();
+    // se il menu cresce (soprannome, sottomenu sul telefono) resta dentro lo schermo
+    const ro = new ResizeObserver(place);
+    ro.observe(el);
+    return () => ro.disconnect();
   }, [menu]);
 
   useEffect(() => {
@@ -54,20 +62,56 @@ export function ContextMenu() {
 
 const close = () => useApp.getState().set({ menu: null });
 
-function Item({ children, onClick, danger, disabled, checked, sub }: { children: ReactNode; onClick?: () => void; danger?: boolean; disabled?: boolean; checked?: boolean; sub?: ReactNode }) {
-  const [open, setOpen] = useState(false);
+/** sottomenu: a destra se c'è posto, altrimenti a sinistra; se non sta da nessuna parte, sotto la voce */
+function SubMenu({ children }: { children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState<{ side: 'right' | 'left' | 'inline'; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const item = el?.parentElement;
+    const menu = item?.closest('.ctx-menu');
+    if (!el || !item || !menu) return;
+    const m = menu.getBoundingClientRect();
+    const i = item.getBoundingClientRect();
+    const w = el.offsetWidth + 12;
+    const side = window.innerWidth <= 760 ? 'inline' : m.right + w <= window.innerWidth ? 'right' : m.left - w >= 0 ? 'left' : 'inline';
+    // se in basso non c'è posto, sale quanto basta
+    const top = Math.max(8 - i.top, Math.min(-6, window.innerHeight - 8 - el.offsetHeight - i.top));
+    setPlace({ side, top });
+  }, []);
+  const side = place?.side ?? 'right';
   return (
     <div
-      className={`ctx-item ${danger ? 'danger' : ''} ${disabled ? 'disabled' : ''} ${sub ? 'has-sub' : ''}`}
-      onClick={() => !disabled && (sub ? setOpen((o) => !o) : onClick?.())}
-      onMouseEnter={() => sub && setOpen(true)}
-      onMouseLeave={() => sub && setOpen(false)}
+      ref={ref}
+      className={`ctx-menu ctx-sub ${side}`}
+      style={{ top: side === 'inline' ? undefined : (place?.top ?? -6), visibility: place ? undefined : 'hidden' }}
+      // un clic su una voce del sottomenu non deve richiudere il sottomenu
+      onClick={(e) => e.stopPropagation()}
+    >
+      {children}
+    </div>
+  );
+}
+
+function Item({ children, onClick, danger, disabled, checked, sub }: { children: ReactNode; onClick?: () => void; danger?: boolean; disabled?: boolean; checked?: boolean; sub?: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const hover = useRef(false);
+  return (
+    <div
+      className={`ctx-item ${danger ? 'danger' : ''} ${disabled ? 'disabled' : ''} ${sub ? 'has-sub' : ''} ${open ? 'open' : ''}`}
+      onClick={() => !disabled && (sub ? setOpen((o) => (hover.current ? true : !o)) : onClick?.())}
+      // col mouse si apre passandoci sopra; col dito si apre e si chiude toccando
+      onPointerEnter={(e) => {
+        hover.current = e.pointerType === 'mouse';
+        if (sub && hover.current) setOpen(true);
+      }}
+      onPointerLeave={(e) => sub && e.pointerType === 'mouse' && setOpen(false)}
       role="menuitem"
     >
       <span className="grow">{children}</span>
       {checked !== undefined && <span className={`ctx-check ${checked ? 'on' : ''}`}>{checked && <Check size={12} strokeWidth={3} />}</span>}
       {sub && <ChevronRight size={14} />}
-      {sub && open && <div className="ctx-menu ctx-sub">{sub}</div>}
+      {sub && open && <SubMenu>{sub}</SubMenu>}
     </div>
   );
 }

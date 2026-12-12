@@ -1,6 +1,7 @@
 // Condivisione schermo: pulsante per condividere, «Guarda» sulle schede, riquadro dello stream.
 import { useEffect, useRef, useState } from 'react';
 import { ExternalLink, Maximize, Minimize, MonitorUp, MonitorX, Volume2, X } from 'lucide-react';
+import { bindOutput } from '../lib/output';
 import { useApp, useSettings } from '../lib/store';
 import { applyAllVolumes, canShareScreen, screenTrack, startSharing, stopSharing, stopWatching } from '../lib/voice';
 import { directStream, directStreamStats } from '../lib/p2p';
@@ -163,6 +164,7 @@ export function StreamStage() {
     if (direct) {
       // in diretto: video e audio del gioco nello stesso elemento
       el.srcObject = direct;
+      const unbind = bindOutput(el);
       el.muted = false;
       // Safari può rifiutare l'audio senza un clic: allora parte almeno il video (muto)
       void el.play().catch(() => {
@@ -170,6 +172,7 @@ export function StreamStage() {
         void el.play().catch(() => {});
       });
       return () => {
+        unbind();
         el.srcObject = null;
         el.muted = true;
       };

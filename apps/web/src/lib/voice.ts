@@ -18,11 +18,11 @@ import { ATTR_CAMERA, ATTR_DEAFENED, ATTR_PING, ATTR_PRIORITY, ATTR_SERVER_DEAF,
 import { chime } from './chimes';
 import { micEngine } from '../audio/engine';
 import { api, ApiError } from './api';
+import { applyOutput, audio, bindOutput, sinkOnContext } from './output';
 import { onSoundMessage, playPresenceSound } from './sounds';
 import { useApp, useSettings, type VoiceParticipant } from './store';
 
 const HOLDER = 'voice';
-const supportsSinkOnContext = typeof AudioContext !== 'undefined' && 'setSinkId' in AudioContext.prototype;
 
 let room: Room | null = null;
 let localTrack: LocalAudioTrack | null = null;
@@ -31,6 +31,7 @@ import * as p2p from './p2p';
 let joinSeq = 0;
 let myPing: number | null = null;
 let pingTimer: ReturnType<typeof setInterval> | null = null;
+let talkTimer: ReturnType<typeof setInterval> | null = null;
 
 /** ping verso il server: tempo di andata e ritorno della connessione WebRTC (ICE) */
 async function measurePing() {
@@ -63,6 +64,9 @@ function audioContainer() {
   }
   return audioBox;
 }
+
+/** elementi audio che seguono l'uscita scelta */
+const unbinds = new Map<HTMLMediaElement, () => void>();
 
 /** cosa voglio ricevere: la voce di tutti; lo schermo (video + audio del gioco) solo di chi sto guardando */
 function wanted(pub: RemoteTrackPublication, p: RemoteParticipant) {
@@ -101,6 +105,56 @@ function qualityName(q: ConnectionQuality): string {
   return q ?? 'unknown';
 }
 
+// ── chi parla ────────────────────────────────────────────────────────────────
+// Il server segnala chi parla solo se la voce è forte e dura abbastanza: parole brevi o dette piano non
+// accendevano l'icona. Chi parla manda audio solo a microfono aperto (altrimenti silenzio vero), quindi
+// basta misurare quello che arriva, dal collegamento diretto o dal server.
+const TALK_LEVEL = 0.004; // circa -48 dBFS
+const TALK_HOLD = 300; // ms: l'icona non sfarfalla tra una sillaba e l'altra
+interface Talk {
+  on: boolean;
+  last: number;
+  stamp: number;
+  stampAt: number;
+}
+const talk = new Map<string, Talk>();
+
+/** livello della voce che arriva dal server; null = non la ricevo da lì */
+function serverLevel(p: RemoteParticipant, t: Talk, now: number): number | null {
+  const track = p.getTrackPublication(Track.Source.Microphone)?.track as RemoteTrack | undefined;
+  const src = track?.receiver?.getSynchronizationSources?.()[0];
+  if (src?.audioLevel === undefined) return null;
+  // con il DTX nel silenzio non arrivano pacchetti e il browser ripete l'ultimo livello: se è vecchio non vale
+  if (src.timestamp !== t.stamp) {
+    t.stamp = src.timestamp;
+    t.stampAt = now;
+  }
+  return now - t.stampAt < 200 ? src.audioLevel : 0;
+}
+
+function pollTalkers() {
+  if (!room) return;
+  const now = performance.now();
+  let changed = false;
+  room.remoteParticipants.forEach((p) => {
+    let t = talk.get(p.identity);
+    if (!t) talk.set(p.identity, (t = { on: false, last: -1e9, stamp: 0, stampAt: 0 }));
+    const level = p2p.directLevel(p.identity) ?? serverLevel(p, t, now);
+    if (level === null ? p.isSpeaking : level > TALK_LEVEL) t.last = now;
+    const on = now - t.last < TALK_HOLD;
+    if (on !== t.on) {
+      t.on = on;
+      changed = true;
+    }
+  });
+  if (changed) snapshot();
+}
+
+function talking(p: Participant): boolean {
+  const mic = p.getTrackPublication(Track.Source.Microphone);
+  return !!mic && !mic.isMuted && (talk.get(p.identity)?.on ?? p.isSpeaking);
+}
+
 function snapshot() {
   if (!room) return;
   const list: VoiceParticipant[] = [];
@@ -113,7 +167,7 @@ function snapshot() {
       id: p.identity,
       name: p.name || p.identity,
       isLocal,
-      speaking: isLocal ? app().localOpen && !app().muted && app().canSpeak : p.isSpeaking,
+      speaking: isLocal ? app().localOpen && !app().muted && app().canSpeak : talking(p),
       muted: isLocal ? app().muted || !app().canSpeak : !mic || mic.isMuted,
       deafened: p.attributes[ATTR_DEAFENED] === '1',
       quality: qualityName(p.connectionQuality),
@@ -160,7 +214,7 @@ function voiceVolume(id: string): number {
 
 /** volume effettivo di una persona (0 se ho il deafen) */
 function applyVolume(p: RemoteParticipant) {
-  const cap = (v: number) => (supportsSinkOnContext ? v : Math.min(v, 1));
+  const cap = (v: number) => (sinkOnContext ? v : Math.min(v, 1));
   const deaf = app().deafened;
   p.setVolume(cap(voiceVolume(p.identity)), Track.Source.Microphone);
   p.setVolume(cap(deaf ? 0 : settings().streamVolume), Track.Source.ScreenShareAudio);
@@ -178,7 +232,6 @@ p2p.initP2P({
   myPing: () => myPing,
   theirPing: (id) => Number(room?.remoteParticipants.get(id)?.attributes[ATTR_PING]) || null,
   volume: (id) => voiceVolume(id),
-  outputDevice: () => settings().outputDeviceId || 'default',
   changed: () => {
     const w = app().watching;
     if (w) p2p.maybeUpgradeStream(w);
@@ -223,14 +276,18 @@ export async function join(channelId: string, takeover = false, opts: { silent?:
   try {
     await micEngine.acquire(HOLDER, settings());
     const { token, url } = tok;
+    // l'uscita scelta va impostata PRIMA di ricevere le voci, altrimenti il primo istante esce dalle casse
+    // (prima del microfono il browser può non conoscere ancora le cuffie). Se non risponde, si entra lo stesso.
+    audio();
+    await Promise.race([applyOutput(), new Promise((ok) => setTimeout(ok, 3000))]);
     if (seq !== joinSeq) return;
 
     const r = new Room({
       adaptiveStream: false,
       // dynacast: se nessuno guarda il mio schermo, il mio PC non codifica nemmeno il video
       dynacast: true,
-      webAudioMix: supportsSinkOnContext,
-      audioOutput: { deviceId: settings().outputDeviceId || 'default' },
+      // l'uscita la gestisce lib/output.ts, uguale per voce, diretto e suoni
+      webAudioMix: sinkOnContext ? { audioContext: audio() } : false,
       stopLocalTrackOnUnpublish: false,
       disconnectOnPageLeave: true,
     });
@@ -281,13 +338,21 @@ export async function join(channelId: string, takeover = false, opts: { silent?:
       })
       .on(RoomEvent.TrackUnpublished, snapshot)
       .on(RoomEvent.TrackSubscribed, (track: RemoteTrack, _pub, p) => {
-        if (track.kind === Track.Kind.Audio) audioContainer().appendChild(track.attach());
+        if (track.kind === Track.Kind.Audio) {
+          const el = track.attach();
+          audioContainer().appendChild(el);
+          unbinds.set(el, bindOutput(el));
+        }
         bumpVideo();
         applyVolume(p);
         snapshot();
       })
       .on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack) => {
-        track.detach().forEach((el) => el.remove());
+        track.detach().forEach((el) => {
+          unbinds.get(el)?.();
+          unbinds.delete(el);
+          el.remove();
+        });
         bumpVideo();
         snapshot();
       })
@@ -335,6 +400,7 @@ export async function join(channelId: string, takeover = false, opts: { silent?:
     ready = true;
     myPing = null;
     pingTimer = setInterval(() => void measurePing(), 10_000);
+    talkTimer = setInterval(pollTalkers, 100);
     setTimeout(() => void measurePing(), 2_000);
     r.remoteParticipants.forEach((p) => p2p.addPeer(p.identity));
     const me = app().me;
@@ -401,12 +467,17 @@ async function cleanup(conn: 'idle' | 'error', err?: string, switching = false) 
   ready = false;
   if (pingTimer) clearInterval(pingTimer);
   pingTimer = null;
+  if (talkTimer) clearInterval(talkTimer);
+  talkTimer = null;
+  talk.clear();
   myPing = null;
   p2p.closeAll();
   const r = room;
   room = null;
   localTrack = null;
   if (r) await r.disconnect().catch(() => {});
+  unbinds.forEach((un) => un());
+  unbinds.clear();
   if (audioBox) audioBox.replaceChildren();
   await micEngine.release(HOLDER);
   wasLive = new Set();
@@ -437,11 +508,6 @@ export async function setDeafened(deafened: boolean) {
   p2p.refreshMic();
   await room?.localParticipant.setAttributes({ [ATTR_DEAFENED]: deafened ? '1' : '' }).catch(() => {});
   snapshot();
-}
-
-export async function setOutputDevice(deviceId: string) {
-  await room?.switchActiveDevice('audiooutput', deviceId).catch((e) => console.warn('uscita audio', e));
-  await p2p.applyOutput();
 }
 
 /** chiamato dal motore del microfono: aggiorna "sto parlando" per me */

@@ -1,6 +1,6 @@
 // Suoni di notifica (entri, esci, qualcuno entra, muto…), sintetizzati al volo: niente file, tutti nostri.
 // Ognuno si può spegnere in Impostazioni → Suoni, come su Discord.
-import { audio } from './sounds';
+import { audio, speakers } from './output';
 import { useApp, useSettings } from './store';
 
 export type ChimeKind = 'join' | 'leave' | 'userJoin' | 'userLeave' | 'mute' | 'unmute' | 'deafen' | 'undeafen' | 'streamStart' | 'streamStop' | 'moved';
@@ -51,7 +51,7 @@ export function chime(kind: ChimeKind, force = false) {
     g.gain.setValueAtTime(0, t);
     g.gain.linearRampToValueAtTime(vol, t + 0.012);
     g.gain.exponentialRampToValueAtTime(0.0008, t + d + 0.08);
-    o.connect(g).connect(ctx.destination);
+    o.connect(g).connect(speakers());
     o.start(t);
     o.stop(t + d + 0.1);
     t += d * 0.85;

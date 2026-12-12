@@ -40,6 +40,16 @@ export function invalidatePerms() {
   ownerCache = undefined;
 }
 
+/** se il database è stato cambiato da un altro programma (la riga di comando), le copie in memoria non valgono più */
+let seenVersion = -1;
+function fresh() {
+  const v = getDb().pragma('data_version', { simple: true }) as number;
+  if (v !== seenVersion) {
+    seenVersion = v;
+    invalidatePerms();
+  }
+}
+
 const parsePerms = (s: string): Perms => {
   try {
     return { ...NO_PERMS, ...(JSON.parse(s) as Partial<Perms>) };
@@ -50,6 +60,7 @@ const parsePerms = (s: string): Perms => {
 
 /** tutti i ruoli, dal più alto al più basso (everyone in fondo) */
 export function allRoles(): RoleInfo[] {
+  fresh();
   if (rolesCache) return rolesCache;
   const db = getDb();
   seedRoles();
@@ -76,6 +87,7 @@ export const everyoneRole = () => allRoles().find((r) => r.isDefault)!;
 export const roleById = (id: string) => allRoles().find((r) => r.id === id);
 
 export function userRoleIds(userId: string): string[] {
+  fresh();
   if (!userRolesCache) {
     userRolesCache = new Map();
     for (const r of getDb().prepare('SELECT user_id, role_id FROM user_roles').all() as { user_id: string; role_id: string }[]) {
@@ -89,6 +101,7 @@ export function userRoleIds(userId: string): string[] {
 
 /** proprietario del gruppo (il primo admin): può sempre tutto, nessuno lo tocca */
 export function ownerId(): string | null {
+  fresh();
   if (ownerCache !== undefined) return ownerCache;
   ownerCache =
     (getDb().prepare("SELECT value FROM app_settings WHERE key = 'owner'").get() as { value: string } | undefined)?.value ?? null;
@@ -116,6 +129,7 @@ export function topPos(userId: string): number {
 export const outranks = (actorId: string, targetId: string) => actorId !== targetId && topPos(actorId) > topPos(targetId);
 
 export function channelOverrides(channelId: string): ChannelOverride[] {
+  fresh();
   if (!overridesCache) {
     overridesCache = new Map();
     for (const r of getDb().prepare('SELECT * FROM channel_overrides').all() as {

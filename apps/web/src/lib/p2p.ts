@@ -10,6 +10,7 @@
 //   La voce va comunque anche al server, per gli altri del canale e per l'indicatore di chi parla.
 import type { Room } from 'livekit-client';
 import { api } from './api';
+import { audio, bindOutput, speakers } from './output';
 
 /** Opus: la banda la decide chi RICEVE (fmtp della descrizione remota). Voce 64 kbit/s, audio del gioco stereo 128. */
 const opusHq = (sdp: string, stereo = false) =>
@@ -51,8 +52,11 @@ interface Peer {
   connectTimer: ReturnType<typeof setTimeout> | null;
   evalTimer: ReturnType<typeof setInterval> | null;
   el: HTMLAudioElement | null;
+  unbind?: () => void;
   src: MediaStreamAudioSourceNode | null;
   gain: GainNode | null;
+  /** misura la voce che arriva, per accendere l'icona di chi parla */
+  meter: AnalyserNode | null;
 }
 
 export interface P2PHost {
@@ -63,7 +67,6 @@ export interface P2PHost {
   theirPing: (id: string) => number | null;
   /** volume con cui sentire questa persona (0 = muto, già considera il deafen) */
   volume: (id: string) => number;
-  outputDevice: () => string;
   changed: () => void;
   /** le mie tracce di condivisione schermo (video, audio del gioco), se sto trasmettendo */
   screenTracks: () => {
@@ -83,7 +86,6 @@ const WORSE_BY = 10;
 
 const peers = new Map<string, Peer>();
 let host: P2PHost | null = null;
-let ctx: AudioContext | null = null;
 
 export function initP2P(h: P2PHost) {
   host = h;
@@ -93,22 +95,6 @@ export function initP2P(h: P2PHost) {
 
 export const linkInfo = (id: string): LinkInfo | null => peers.get(id)?.info ?? null;
 export const isDirect = (id: string) => peers.get(id)?.info.state === 'diretto';
-
-function audioCtx(): AudioContext {
-  if (!ctx) {
-    ctx = new AudioContext({ latencyHint: 'interactive' });
-    void applyOutput();
-  }
-  if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
-  return ctx;
-}
-
-export async function applyOutput() {
-  const dev = host?.outputDevice();
-  if (ctx && dev && 'setSinkId' in ctx) {
-    await (ctx as AudioContext & { setSinkId(id: string): Promise<void> }).setSinkId(dev === 'default' ? '' : dev).catch(() => {});
-  }
-}
 
 async function send(to: string, msg: Signal) {
   const room = host?.room();
@@ -136,6 +122,8 @@ export function removePeer(id: string, notify = false) {
   p.pc.close();
   p.src?.disconnect();
   p.gain?.disconnect();
+  p.meter?.disconnect();
+  p.unbind?.();
   if (p.el) {
     p.el.srcObject = null;
     p.el.remove();
@@ -148,8 +136,6 @@ export function closeAll() {
   for (const id of [...peers.keys()]) removePeer(id);
   for (const id of [...outStreams.keys()]) closeOut(id);
   if (inStream) closeIn(false);
-  void ctx?.close().catch(() => {});
-  ctx = null;
 }
 
 function newPeer(id: string, initiator: boolean): Peer {
@@ -164,6 +150,7 @@ function newPeer(id: string, initiator: boolean): Peer {
     el: null,
     src: null,
     gain: null,
+    meter: null,
   };
   // chi propone crea la linea audio; chi risponde usa quella dell'offerta (vedi onSignal)
   if (initiator) pc.addTransceiver(host?.micTrack() ?? 'audio', { direction: 'sendrecv' });
@@ -206,17 +193,34 @@ function attachAudio(p: Peer, stream: MediaStream) {
   el.muted = true;
   el.srcObject = stream;
   void el.play().catch(() => {});
+  if (!p.el) p.unbind = bindOutput(el); // anche se muto: in Chrome serve alla cancellazione dell'eco
   p.el = el;
-  const c = audioCtx();
+  const c = audio();
   p.src?.disconnect();
   p.src = c.createMediaStreamSource(stream);
   p.gain ??= c.createGain();
-  p.src.connect(p.gain).connect(c.destination);
+  p.src.connect(p.gain).connect(speakers());
+  if (!p.meter) {
+    p.meter = c.createAnalyser();
+    p.meter.fftSize = 2048; // ~43 ms: abbastanza per una sillaba
+  }
+  p.src.connect(p.meter);
   applyVolume(p);
 }
 
 function applyVolume(p: Peer) {
   if (p.gain) p.gain.gain.value = p.info.state === 'diretto' ? (host?.volume(p.id) ?? 1) : 0;
+}
+
+const meterBuf = new Float32Array(2048);
+/** livello (0-1) della voce che arriva in diretto, prima del mio volume; null = non la ricevo in diretto */
+export function directLevel(id: string): number | null {
+  const p = peers.get(id);
+  if (p?.info.state !== 'diretto' || !p.meter || p.meter.context.state !== 'running') return null;
+  p.meter.getFloatTimeDomainData(meterBuf);
+  let sum = 0;
+  for (const x of meterBuf) sum += x * x;
+  return Math.sqrt(sum / meterBuf.length);
 }
 
 export function applyP2PVolumes() {

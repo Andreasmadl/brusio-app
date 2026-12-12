@@ -2,24 +2,11 @@
 // Nessun suono passa come traccia audio: arriva solo "riproduci X" e ognuno lo suona in locale.
 import type { DataMessage, PublicUser, Sound } from '@brusio/shared';
 import { api } from './api';
+import { audio, speakers } from './output';
 import { useApp, useSettings } from './store';
 
 const CACHE = 'brusio-suoni-v1';
 const buffers = new Map<string, Promise<AudioBuffer | null>>();
-let ctx: AudioContext | null = null;
-let ctxSink = 'default';
-
-export function audio(): AudioContext {
-  if (!ctx) ctx = new AudioContext({ latencyHint: 'interactive' });
-  const want = useSettings.getState().settings.outputDeviceId || 'default';
-  const c = ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };
-  if (want !== ctxSink && c.setSinkId) {
-    ctxSink = want;
-    void c.setSinkId(want === 'default' ? '' : want).catch(() => {});
-  }
-  if (ctx.state === 'suspended') void ctx.resume();
-  return ctx;
-}
 
 async function fetchCached(file: string): Promise<ArrayBuffer> {
   const url = `/sounds/${file}`;
@@ -65,7 +52,7 @@ export async function playFile(file: string, volume: number) {
   const c = audio();
   const src = new AudioBufferSourceNode(c, { buffer: buf });
   const g = new GainNode(c, { gain: volume });
-  src.connect(g).connect(c.destination);
+  src.connect(g).connect(speakers());
   src.start();
 }
 

@@ -286,7 +286,12 @@ select { cursor: pointer; }
 .ctx-check.on { background: var(--accent-hi); box-shadow: none; color: #fff; }
 .ctx-item:hover .ctx-check { box-shadow: inset 0 0 0 2px #fff; }
 .ctx-sep { height: 1px; background: #2a2c27; margin: 4px 4px; }
-.ctx-sub { position: absolute; left: calc(100% + 8px); top: -6px; }
+.ctx-sub { position: absolute; max-height: calc(100vh - 16px); overflow-y: auto; cursor: default; }
+/* attaccato al menu: passando il mouse dalla voce al sottomenu non si chiude */
+.ctx-sub.right { left: 100%; }
+.ctx-sub.left { right: 100%; }
+.ctx-item.has-sub.open:has(> .inline) { flex-wrap: wrap; background: transparent; color: var(--text); }
+.ctx-sub.inline { position: static; flex-basis: 100%; min-width: 0; max-width: none; box-shadow: none; padding: 0 0 0 10px; background: transparent; }
 .ctx-field { display: grid; gap: 6px; padding: 6px 8px; }
 .ctx-field input[type='range'] { width: 100%; }
 .ctx-field .row { justify-content: flex-end; }
@@ -570,7 +575,7 @@ input:focus-visible + .switch { outline: 2px solid var(--accent-hi); outline-off
   .ma-body { padding: 4px 12px 14px; }
   .ma-sec input { max-width: none; }
   .profile-card { width: min(340px, calc(100vw - 16px)); }
-  .ctx-sub { position: static; box-shadow: none; padding: 0 0 0 10px; background: transparent; }
+  .ctx-menu:not(.ctx-sub) { max-height: calc(100dvh - 16px); overflow-y: auto; }
   .stage video { max-height: 40dvh; }
   .toast { max-width: 45vw; }
 }
