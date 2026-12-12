@@ -12,6 +12,8 @@ export function EmojiPicker({ value, onChange, name = '', inline = false }: { va
   useEffect(() => {
     if (!open) return;
     setRecent(recentEmoji());
+    // dentro una finestra che scorre: porta tutto il pannello in vista
+    requestAnimationFrame(() => box.current?.querySelector('.ep-panel')?.scrollIntoView({ block: 'nearest' }));
     const away = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
     document.addEventListener('pointerdown', away);
     return () => document.removeEventListener('pointerdown', away);

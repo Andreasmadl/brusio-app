@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Pencil, Play, Plus, Search, Trash2, Volume1, X } from 'lucide-react';
 import { LIMITS, type Sound } from '@brusio/shared';
 import { api, ApiError } from '../lib/api';
@@ -25,7 +26,7 @@ export function Soundboard() {
       if (ref.current?.contains(t) || t.closest('.vp-buttons') || t.closest('.modal-backdrop')) return;
       set({ soundboardOpen: false });
     };
-    const key = (e: KeyboardEvent) => e.key === 'Escape' && set({ soundboardOpen: false });
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && !document.querySelector('.modal-backdrop') && set({ soundboardOpen: false });
     window.addEventListener('mousedown', close);
     window.addEventListener('keydown', key);
     return () => {
@@ -55,6 +56,7 @@ function SoundboardBody() {
   const [, tick] = useState(0);
   const [err, setErr] = useState<string | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [edit, setEdit] = useState<Sound | null>(null);
   const [q, setQ] = useState('');
   const minVol = me.perms.muteOthers ? 0 : MIN_SOUND_VOLUME;
   const canPlay = !!channel?.perms.play;
@@ -119,6 +121,11 @@ function SoundboardBody() {
               <button className={`sb-tool fav ${fav ? 'on' : ''}`} title={fav ? 'Togli dai preferiti' : 'Aggiungi ai preferiti'} onClick={() => toggleFav(s.id)}>
                 <FavIcon on={fav} size={14} />
               </button>
+              {me.perms.deleteAny && (
+                <button className="sb-tool" title="Modifica il suono" onClick={() => setEdit(s)}>
+                  <Pencil size={12} />
+                </button>
+              )}
             </div>
           </div>
         );
@@ -171,7 +178,8 @@ function SoundboardBody() {
         )}
       </div>
       {cooling && <div className="sb-cooldown" style={{ animationDuration: `${cooldownUntil - Date.now()}ms` }} key={cooldownUntil} />}
-      {uploadOpen && <UploadDialog onClose={() => setUploadOpen(false)} />}
+      {uploadOpen && <SoundDialog onClose={() => setUploadOpen(false)} />}
+      {edit && <SoundDialog sound={edit} onClose={() => setEdit(null)} />}
     </>
   );
 }
@@ -181,7 +189,7 @@ export function SoundsAdmin() {
   const sounds = useApp((s) => s.sounds);
   const me = useApp((s) => s.me)!;
   const [q, setQ] = useState('');
-  const [edit, setEdit] = useState<{ id: string; name: string; emoji: string } | null>(null);
+  const [edit, setEdit] = useState<Sound | null>(null);
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -189,11 +197,6 @@ export function SoundsAdmin() {
     .filter((s) => !q.trim() || s.name.toLowerCase().includes(q.trim().toLowerCase()))
     .sort((a, b) => a.name.localeCompare(b.name, 'it', { sensitivity: 'base' }));
   const fail = (e: unknown) => setErr(e instanceof ApiError ? (e.userMessage ?? 'Non riuscito') : 'Non riuscito');
-  const save = () => {
-    if (!edit) return;
-    setErr(null);
-    api.updateSound(edit.id, { name: edit.name, emoji: edit.emoji || null }).then(() => setEdit(null)).catch(fail);
-  };
   return (
     <div className="settings">
       <h2>Soundboard</h2>
@@ -212,60 +215,49 @@ export function SoundsAdmin() {
       <ul className="list">
         {list.map((s) => (
           <li key={s.id}>
-            {edit?.id === s.id ? (
+            <span className="sb-emoji small-emoji">{s.emoji ?? '🔊'}</span>
+            <span className="grow">
+              {s.name}
+              <span className="dim small block">
+                {s.ownerName} · {(s.durationMs / 1000).toFixed(1)} s
+              </span>
+            </span>
+            <button className="icon" title="Ascolta" onClick={() => void playFile(s.file, soundVolume())}>
+              <Play size={16} />
+            </button>
+            {me.perms.deleteAny && (
               <>
-                <EmojiPicker value={edit.emoji} onChange={(emoji) => setEdit({ ...edit, emoji })} name={edit.name} />
-                <input className="grow" autoFocus value={edit.name} maxLength={32} onChange={(e) => setEdit({ ...edit, name: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && save()} />
-                <button className="primary" onClick={save}>
-                  Salva
+                <button className="icon" title="Modifica" onClick={() => setEdit(s)}>
+                  <Pencil size={16} />
                 </button>
-                <button onClick={() => setEdit(null)}>Annulla</button>
-              </>
-            ) : (
-              <>
-                <span className="sb-emoji small-emoji">{s.emoji ?? '🔊'}</span>
-                <span className="grow">
-                  {s.name}
-                  <span className="dim small block">
-                    {s.ownerName} · {(s.durationMs / 1000).toFixed(1)} s
-                  </span>
-                </span>
-                <button className="icon" title="Ascolta" onClick={() => void playFile(s.file, soundVolume())}>
-                  <Play size={16} />
-                </button>
-                {me.perms.deleteAny && (
+                {confirmDel === s.id ? (
                   <>
-                    <button className="icon" title="Modifica" onClick={() => setEdit({ id: s.id, name: s.name, emoji: s.emoji ?? '' })}>
-                      <Pencil size={16} />
+                    <button className="danger" onClick={() => void api.deleteSound(s.id).catch(fail).finally(() => setConfirmDel(null))}>
+                      Elimina
                     </button>
-                    {confirmDel === s.id ? (
-                      <>
-                        <button className="danger" onClick={() => void api.deleteSound(s.id).catch(fail).finally(() => setConfirmDel(null))}>
-                          Elimina
-                        </button>
-                        <button onClick={() => setConfirmDel(null)}>No</button>
-                      </>
-                    ) : (
-                      <button className="icon" title="Elimina" onClick={() => setConfirmDel(s.id)}>
-                        <Trash2 size={16} />
-                      </button>
-                    )}
+                    <button onClick={() => setConfirmDel(null)}>No</button>
                   </>
+                ) : (
+                  <button className="icon" title="Elimina" onClick={() => setConfirmDel(s.id)}>
+                    <Trash2 size={16} />
+                  </button>
                 )}
               </>
             )}
           </li>
         ))}
       </ul>
-      {uploadOpen && <UploadDialog onClose={() => setUploadOpen(false)} />}
+      {uploadOpen && <SoundDialog onClose={() => setUploadOpen(false)} />}
+      {edit && <SoundDialog sound={edit} onClose={() => setEdit(null)} />}
     </div>
   );
 }
 
-function UploadDialog({ onClose }: { onClose: () => void }) {
+/** carica un suono nuovo oppure, con `sound`, modifica nome, emoji e taglio di uno esistente (o ne sostituisce il file) */
+function SoundDialog({ sound, onClose }: { sound?: Sound; onClose: () => void }) {
   const [file, setFile] = useState<File | null>(null);
-  const [name, setName] = useState('');
-  const [emoji, setEmoji] = useState('');
+  const [name, setName] = useState(sound?.name ?? '');
+  const [emoji, setEmoji] = useState(sound?.emoji ?? '');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<Sound | null>(null);
@@ -274,6 +266,27 @@ function UploadDialog({ onClose }: { onClose: () => void }) {
   const [range, setRange] = useState<Range>({ start: 0, end: 0 });
   const [opening, setOpening] = useState(false);
   const picked = useRef(0);
+  /** taglio di partenza del suono che si modifica: se non cambia, l'audio non si ritocca (ogni conversione perde un po') */
+  const whole = useRef<Range | null>(null);
+  const [replacing, setReplacing] = useState(false);
+
+  useEffect(() => {
+    if (!sound) return;
+    const n = ++picked.current;
+    setOpening(true);
+    fetch(`/sounds/${sound.file}`)
+      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error())))
+      .then((b) => openSound(new File([b], sound.file, { type: 'audio/ogg' })))
+      .then((b) => {
+        if (n !== picked.current) return;
+        whole.current = { start: 0, end: Math.min(b.duration, LIMITS.boardMaxMs / 1000) };
+        setBuf(b);
+        setRange(whole.current);
+      })
+      .catch(() => n === picked.current && setErr('Non riesco ad aprire l’audio: puoi cambiare nome ed emoji o scegliere un file nuovo.'))
+      .finally(() => n === picked.current && setOpening(false));
+    return () => void picked.current++;
+  }, [sound]);
 
   async function pick(f: File | undefined) {
     if (!f) return;
@@ -281,6 +294,7 @@ function UploadDialog({ onClose }: { onClose: () => void }) {
     setErr(null);
     setFile(null);
     setBuf(null);
+    whole.current = null;
     setOpening(true);
     try {
       const b = await openSound(f);
@@ -299,15 +313,23 @@ function UploadDialog({ onClose }: { onClose: () => void }) {
     setName((old) => old || f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 32));
   }
 
-  async function upload() {
-    if (!file) return;
+  const audioChanged = !!file || (!!buf && !!whole.current && (range.start !== whole.current.start || range.end !== whole.current.end));
+
+  async function save() {
+    if (!sound && !file) return;
     setBusy(true);
     setErr(null);
     try {
-      const piece = buf ? toWav(await cut(buf, range.start, range.end)) : file;
-      setDone(await api.uploadSound(piece, name.trim(), emoji.trim()));
+      if (sound && !audioChanged) {
+        await api.updateSound(sound.id, { name: name.trim(), emoji: emoji || null });
+        return onClose();
+      }
+      const piece = buf ? toWav(await cut(buf, range.start, range.end)) : file!;
+      const saved = await api.uploadSound(piece, name.trim(), emoji.trim(), sound?.id);
+      if (sound) onClose();
+      else setDone(saved);
     } catch (e) {
-      setErr(e instanceof ApiError ? (e.userMessage ?? 'Caricamento non riuscito') : 'Caricamento non riuscito');
+      setErr(e instanceof ApiError ? (e.userMessage ?? 'Non riuscito') : 'Non riuscito');
     } finally {
       setBusy(false);
     }
@@ -319,11 +341,12 @@ function UploadDialog({ onClose }: { onClose: () => void }) {
     onClose();
   }
 
-  return (
+  // nel body: dentro la soundboard (che è trasformata e taglia i bordi) la finestra resterebbe chiusa nel pannello
+  return createPortal(
     <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal small-modal" role="dialog" aria-label="Carica un suono">
+      <div className="modal small-modal" role="dialog" aria-label={sound ? 'Modifica il suono' : 'Carica un suono'}>
         <nav className="modal-tabs">
-          <strong style={{ padding: '6px 10px' }}>Carica un suono</strong>
+          <strong style={{ padding: '6px 10px' }}>{sound ? 'Modifica il suono' : 'Carica un suono'}</strong>
           <div className="spacer" />
           <button className="icon" onClick={onClose}>
             <X size={20} />
@@ -333,15 +356,19 @@ function UploadDialog({ onClose }: { onClose: () => void }) {
           {!done ? (
             <>
               <p className="dim small">
-                Scegli un file audio, anche una canzone intera, e taglia la parte che vuoi: fino a {LIMITS.boardMaxMs / 1000} secondi.
+                {sound
+                  ? `Caricato da ${sound.ownerName}. Le modifiche valgono per tutti.`
+                  : `Scegli un file audio, anche una canzone intera, e taglia la parte che vuoi: fino a ${LIMITS.boardMaxMs / 1000} secondi.`}
               </p>
-              <input type="file" accept="audio/*,video/*,.mp3,.ogg,.wav,.m4a,.opus,.webm,.flac" onChange={(e) => void pick(e.target.files?.[0])} />
+              {(!sound || replacing) && (
+                <input type="file" accept="audio/*,video/*,.mp3,.ogg,.wav,.m4a,.opus,.webm,.flac" onChange={(e) => void pick(e.target.files?.[0])} />
+              )}
               {opening && <p className="dim small">Apro il file…</p>}
-              {file && (
+              {(file || sound) && (
                 <>
                   {buf ? (
                     <Trimmer buf={buf} value={range} onChange={setRange} />
-                  ) : (
+                  ) : file && (
                     <p className="dim small">Questo formato non si può tagliare qui: verrà caricato intero, se dura al massimo {LIMITS.boardMaxMs / 1000} secondi.</p>
                   )}
                   <label className="field">
@@ -351,11 +378,6 @@ function UploadDialog({ onClose }: { onClose: () => void }) {
                   <div className="field">
                     <span>Emoji</span>
                     <EmojiPicker inline value={emoji} onChange={setEmoji} name={name} />
-                  </div>
-                  <div className="row">
-                    <button className="primary" disabled={busy || !name.trim()} onClick={() => void upload()}>
-                      {busy ? 'Conversione…' : 'Carica'}
-                    </button>
                   </div>
                 </>
               )}
@@ -379,9 +401,19 @@ function UploadDialog({ onClose }: { onClose: () => void }) {
               </div>
             </>
           )}
-          {err && <p className="error">{err}</p>}
+          {done && err && <p className="error">{err}</p>}
         </div>
+        {!done && err && <p className="error modal-err">{err}</p>}
+        {!done && (file || sound) && (
+            <div className="modal-foot">
+              {sound && !replacing && <button className="left" onClick={() => setReplacing(true)}>Sostituisci il file…</button>}
+              <button className="primary" disabled={busy || opening || !name.trim()} onClick={() => void save()}>
+                {busy ? 'Salvo…' : sound ? 'Salva' : 'Carica'}
+              </button>
+            </div>
+        )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

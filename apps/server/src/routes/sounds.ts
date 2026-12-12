@@ -145,6 +145,57 @@ export async function soundRoutes(app: FastifyInstance) {
     return toSound(getSound(s.id)!);
   });
 
+  // modifica dell'audio (taglio o file nuovo), con nome ed emoji nella stessa richiesta: solo chi ha «Gestire i suoni»
+  app.put<{ Params: { id: string }; Querystring: { name?: string; emoji?: string } }>(
+    '/api/sounds/:id/audio',
+    {
+      // il permesso si controlla prima di ricevere il file
+      onRequest: async (req, reply) => {
+        await requireUser(req, reply);
+        if (reply.sent) return;
+        if (!basePerms(req.user!.id).deleteAny) return reply.code(403).send({ error: 'non_permesso', message: 'Solo chi gestisce i suoni può modificarli.' });
+      },
+      bodyLimit: LIMITS.uploadMaxBytes,
+      config: { rateLimit: { max: 40, timeWindow: '10 minutes' } },
+    },
+    async (req, reply) => {
+      const s = getSound(req.params.id);
+      if (!s) return reply.code(404).send({ error: 'non_trovato' });
+      const name = cleanName(req.query.name);
+      if (!name) return reply.code(400).send({ error: 'nome_mancante', message: 'Dai un nome al suono' });
+      const body = req.body as Buffer | undefined;
+      if (!Buffer.isBuffer(body) || body.length < 100) return reply.code(400).send({ error: 'file_mancante', message: 'Nessun file' });
+      const db = getDb();
+      try {
+        const c = await serial(() => convertSound(body, LIMITS.boardMaxMs));
+        if (c.durationMs > LIMITS.entryMaxMs + 60) {
+          const used = db
+            .prepare('SELECT display_name FROM users WHERE entry_sound_id = ? OR exit_sound_id = ? ORDER BY display_name')
+            .all(s.id, s.id) as { display_name: string }[];
+          if (used.length)
+            return reply.code(400).send({
+              error: 'troppo_lungo',
+              message: `È il suono d'ingresso o d'uscita di ${used.map((u) => u.display_name).join(', ')}: tienilo entro ${LIMITS.entryMaxMs / 1000} secondi.`,
+            });
+        }
+        const file = path.join(config.soundsDir, `${c.hash}.ogg`);
+        if (!fs.existsSync(file)) fs.writeFileSync(file, c.buffer);
+        // il file vecchio resta sul disco, come per l'eliminazione
+        const done = db
+          .prepare('UPDATE sounds SET name = ?, emoji = ?, file_hash = ?, duration_ms = ?, size_bytes = ? WHERE id = ? AND deleted_at IS NULL')
+          .run(name, cleanEmoji(req.query.emoji), c.hash, c.durationMs, c.buffer.length, s.id);
+        if (!done.changes) return reply.code(404).send({ error: 'non_trovato' });
+        req.log.info({ sound: s.id, by: req.user!.username, da: s.file_hash, a: c.hash }, 'suono modificato');
+        bus.emit({ type: 'sounds' });
+        return toSound(getSound(s.id)!);
+      } catch (e) {
+        if (e instanceof MediaError) return reply.code(400).send({ error: e.code, message: e.message });
+        req.log.error(e);
+        return reply.code(500).send({ error: 'conversione', message: 'Conversione non riuscita' });
+      }
+    },
+  );
+
   // eliminazione: solo chi ha «Gestire i suoni» (admin e moderatori)
   app.delete<{ Params: { id: string } }>('/api/sounds/:id', { preHandler: requireUser }, async (req, reply) => {
     const s = getSound(req.params.id);

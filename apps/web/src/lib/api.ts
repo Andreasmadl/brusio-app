@@ -138,10 +138,11 @@ export const api = {
     return (await res.json()) as { avatar: string };
   },
   deleteAvatar: () => call<{ ok: true }>('DELETE', '/api/me/avatar'),
-  async uploadSound(file: File, name: string, emoji: string): Promise<Sound> {
+  /** carica un suono nuovo; con `id` sostituisce l'audio (e nome/emoji) di uno esistente */
+  async uploadSound(file: File, name: string, emoji: string, id?: string): Promise<Sound> {
     const q = new URLSearchParams({ name, emoji });
-    const res = await fetch(`/api/sounds?${q}`, {
-      method: 'POST',
+    const res = await fetch(id ? `/api/sounds/${encodeURIComponent(id)}/audio?${q}` : `/api/sounds?${q}`, {
+      method: id ? 'PUT' : 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': file.type && /^(audio|video)\//.test(file.type) ? file.type : 'application/octet-stream' },
       body: file,

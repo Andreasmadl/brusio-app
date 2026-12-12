@@ -91,7 +91,7 @@ export const PERM_INFO: PermInfo[] = [
   { key: 'maxSounds', section: 'Soundboard', kind: 'number', min: 0, max: 200, label: 'Suoni caricabili', hint: 'Con più ruoli vale il numero più alto.' },
   { key: 'entrySound', section: 'Soundboard', kind: 'bool', label: 'Suono d\'ingresso', hint: 'Sceglie il suono che parte per tutti quando entra o esce.' },
   { key: 'muteOthers', section: 'Soundboard', kind: 'bool', label: 'Spegnere i suoni degli altri', hint: 'Può spegnere per sé la soundboard e gli ingressi degli altri.' },
-  { key: 'deleteAny', section: 'Soundboard', kind: 'bool', label: 'Gestire i suoni', hint: 'Elimina anche i suoni caricati dagli altri.' },
+  { key: 'deleteAny', section: 'Soundboard', kind: 'bool', label: 'Gestire i suoni', hint: 'Modifica (nome, emoji, taglio) ed elimina i suoni di tutti.' },
 ];
 
 export const NO_PERMS: Perms = {
