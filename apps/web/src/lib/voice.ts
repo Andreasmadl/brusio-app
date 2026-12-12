@@ -89,6 +89,9 @@ function syncSubscriptions() {
   );
 }
 
+/** ms di riserva per lo stream fuori casa: assorbe gli sbalzi della linea (Starlink, WiFi) invece di scattare */
+export const STREAM_BUFFER = 150;
+
 /** id di questo dispositivo/browser (stesso id = stesso dispositivo: niente domanda «usa questo») */
 function deviceId(): string {
   const k = 'brusio.device';
@@ -244,9 +247,9 @@ p2p.initP2P({
     return {
       video: lp?.getTrackPublication(Track.Source.ScreenShare)?.track?.mediaStreamTrack ?? null,
       audio: lp?.getTrackPublication(Track.Source.ScreenShareAudio)?.track?.mediaStreamTrack ?? null,
-      kbps: q.kbpsDirect,
+      kbps: (lan) => (lan ? q.kbpsLan : q.kbpsDirect),
       fps: q.fps,
-      keep: 'balanced' as RTCDegradationPreference,
+      keep: 'maintain-framerate' as RTCDegradationPreference,
     };
   },
   streamFallback: () => {
@@ -341,7 +344,8 @@ export async function join(channelId: string, takeover = false, opts: { silent?:
         snapshot();
       })
       .on(RoomEvent.TrackUnpublished, snapshot)
-      .on(RoomEvent.TrackSubscribed, (track: RemoteTrack, _pub, p) => {
+      .on(RoomEvent.TrackSubscribed, (track: RemoteTrack, pub, p) => {
+        if (pub.source === Track.Source.ScreenShare || pub.source === Track.Source.ScreenShareAudio) track.setPlayoutDelay(STREAM_BUFFER / 1000);
         if (track.kind === Track.Kind.Audio) {
           const el = track.attach();
           audioContainer().appendChild(el);
@@ -568,10 +572,10 @@ export async function setPriority(on: boolean): Promise<void> {
 // ── condivisione schermo ─────────────────────────────────────────────────────
 // Parte via server (LiveKit). Con dynacast, finché nessuno guarda il PC di chi condivide non codifica niente.
 // H.264: sui PC Windows usa l'encoder della scheda video, così il gioco non perde FPS.
-// Sempre al massimo (1080p 60 fps); se la linea o il PC non reggono, WebRTC abbassa da solo un po' di
-// risoluzione e un po' di fotogrammi ('balanced') e risale appena può. Via server c'è anche una copia a
+// Prima la fluidità: 1080p fino a 60 fps con 6 Mbit/s (15 solo in casa). A 12-20 Mbit/s fuori casa scattava.
+// Se la linea o il PC non reggono si abbassa la risoluzione e restano i fotogrammi ('maintain-framerate'). Via server c'è anche una copia a
 // 720p 30 fps (simulcast): chi ha la linea scarsa riceve quella, gli altri restano al massimo.
-export const STREAM = { w: 1920, h: 1080, fps: 60, kbpsServer: 12_000, kbpsDirect: 20_000 } as const;
+export const STREAM = { w: 1920, h: 1080, fps: 60, kbpsServer: 6_000, kbpsLan: 15_000, kbpsDirect: 6_000 } as const;
 
 export async function startSharing(): Promise<void> {
   if (!room) return;
@@ -592,7 +596,7 @@ export async function startSharing(): Promise<void> {
       simulcast: true,
       screenShareSimulcastLayers: [ScreenSharePresets.h720fps30],
       screenShareEncoding: { maxBitrate: q.kbpsServer * 1000, maxFramerate: q.fps },
-      degradationPreference: 'balanced',
+      degradationPreference: 'maintain-framerate',
       // audio del gioco: stereo ad alta qualità
       audioPreset: AudioPresets.musicHighQualityStereo,
       forceStereo: true,

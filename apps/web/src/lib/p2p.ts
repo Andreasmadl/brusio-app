@@ -4,7 +4,7 @@
 //   funziona solo se i due dispositivi si raggiungono direttamente (stessa LAN, o una VPN come Tailscale).
 // - Messaggi di segnalazione attraverso LiveKit (data channel, topic `brusio.p2p`, solo al destinatario).
 // - Si confronta il ping diretto con il percorso via server (ping mio + ping suo): si usa il diretto solo se è
-//   più veloce di almeno 5 ms; si torna al server se diventa peggiore di 10 ms o se cade.
+//   stabilmente più veloce (mediana di ~30 s); si torna al server se peggiora a lungo o se cade.
 // - Una volta collegati, ognuno manda la sua voce ANCHE per la via diretta (pochi kbit/s con DTX); ognuno decide
 //   per conto suo da dove ASCOLTARE l'altro: in modalità diretta la sua traccia sul server non si riceve più.
 //   La voce va comunque anche al server, per gli altri del canale e per l'indicatore di chi parla.
@@ -57,6 +57,11 @@ interface Peer {
   gain: GainNode | null;
   /** misura la voce che arriva, per accendere l'icona di chi parla */
   meter: AnalyserNode | null;
+  /** ultime misure (ms): via diretta e via server */
+  direct: number[];
+  server: number[];
+  /** fino a quando non si cambia percorso */
+  holdUntil: number;
 }
 
 export interface P2PHost {
@@ -72,7 +77,7 @@ export interface P2PHost {
   screenTracks: () => {
     video: MediaStreamTrack | null;
     audio: MediaStreamTrack | null;
-    kbps: number;
+    kbps: (lan: boolean) => number;
     fps: number;
     keep: RTCDegradationPreference;
   };
@@ -81,8 +86,15 @@ export interface P2PHost {
 }
 
 const CONNECT_TIMEOUT = 8_000;
-const BETTER_BY = 5;
-const WORSE_BY = 10;
+// La scelta diretto/server si fa sulla mediana delle ultime misure, non su una sola: con una linea che oscilla
+// (47-137 ms visti su Starlink) si passava dall'uno all'altro ogni pochi secondi, e ogni passaggio è uno scatto.
+const BETTER_BY = 10;
+const WORSE_BY = 25;
+const SAMPLES = 8; // una ogni 4 s: ~30 s di storia
+const MIN_SAMPLES = 4; // fuori casa il diretto si usa dopo ~15 s di misure buone
+const HOLD = 30_000; // dopo un cambio non si cambia di nuovo per almeno 30 s
+const REST = 5 * 60_000; // diretto peggiorato: si resta sul server per 5 minuti
+const median = (l: number[]) => [...l].sort((a, b) => a - b)[Math.floor(l.length / 2)] ?? 0;
 
 const peers = new Map<string, Peer>();
 let host: P2PHost | null = null;
@@ -151,6 +163,9 @@ function newPeer(id: string, initiator: boolean): Peer {
     src: null,
     gain: null,
     meter: null,
+    direct: [],
+    server: [],
+    holdUntil: 0,
   };
   // chi propone crea la linea audio; chi risponde usa quella dell'offerta (vedi onSignal)
   if (initiator) pc.addTransceiver(host?.micTrack() ?? 'audio', { direction: 'sendrecv' });
@@ -295,15 +310,29 @@ async function evaluate(p: Peer) {
   const mine = host?.myPing();
   const theirs = host?.theirPing(p.id);
   const viaServer = mine != null && theirs != null ? mine + theirs : null;
-  let state = p.info.state === 'prova' ? 'server' : p.info.state;
-  if (viaServer === null) {
-    // ping non ancora noti: solo un collegamento chiaramente locale si usa subito
-    if (rtt <= 10 && via === 'lan') state = 'diretto';
-  } else if (state !== 'diretto' && rtt + BETTER_BY < viaServer) {
-    state = 'diretto';
-  } else if (state === 'diretto' && rtt > viaServer + WORSE_BY) {
-    state = 'server';
+  p.direct.push(rtt);
+  if (p.direct.length > SAMPLES) p.direct.shift();
+  if (viaServer !== null) {
+    p.server.push(viaServer);
+    if (p.server.length > SAMPLES) p.server.shift();
   }
+  const direct = median(p.direct);
+  const server = p.server.length ? median(p.server) : null;
+  const now = Date.now();
+  let state = p.info.state === 'prova' ? 'server' : p.info.state;
+  if (via === 'lan' && direct <= 10) {
+    // stessa casa: sempre in diretto, senza aspettare
+    if (server === null || direct < server) state = 'diretto';
+  } else if (server !== null && p.direct.length >= MIN_SAMPLES && now >= p.holdUntil) {
+    if (state !== 'diretto' && direct + BETTER_BY < server) {
+      state = 'diretto';
+      p.holdUntil = now + HOLD;
+    } else if (state === 'diretto' && direct > server + WORSE_BY) {
+      state = 'server';
+      p.holdUntil = now + REST;
+    }
+  }
+  rtt = direct;
   setState(p, state, via, rtt);
 }
 
@@ -393,6 +422,22 @@ export const directStream = (id: string): MediaStream | null => (inStream?.id ==
 /** sto guardando (o provando a guardare) in diretto: lo schermo dal server non si riceve */
 export const isStreamDirect = (id: string) => inStream?.id === id;
 
+/**
+ * Il video in diretto conviene in casa o con un collegamento diretto vero. Dentro una VPN lenta (Tailscale che passa
+ * da un relay) scatta, anche quando per la voce è la via più veloce: lì si guarda dal server.
+ */
+function videoDirect(id: string): boolean {
+  const l = linkInfo(id);
+  return l?.state === 'diretto' && (l.via !== 'vpn' || (l.rtt ?? 999) <= 10);
+}
+
+/** lo stream diretto scatta troppo: si passa al server (senza riprovare finché si guarda) */
+export function streamStutters(id: string, detail: string): boolean {
+  if (inStream?.id !== id || !inStream.ok || linkInfo(id)?.via === 'lan') return false;
+  fallback(inStream, `scatta (${detail})`);
+  return true;
+}
+
 /** persone con cui lo stream diretto è già fallito (per questa visione): niente nuovi tentativi */
 const streamFailed = new Set<string>();
 /** durante watchStream/unwatchStream non si rientra da maybeUpgradeStream */
@@ -404,8 +449,9 @@ export function watchStream(id: string): boolean {
   try {
     if (inStream) closeIn(true);
     streamFailed.delete(id);
-    if (!isDirect(id)) {
-      diag(`guardo ${id} via server: collegamento ${linkInfo(id)?.state ?? 'assente'}, per ora`);
+    if (!videoDirect(id)) {
+      const l = linkInfo(id);
+      diag(`guardo ${id} via server: collegamento ${l?.state ?? 'assente'}${l?.via ? ` (${l.via}, ${l.rtt} ms)` : ''}, per ora`);
       return false;
     }
     return openIn(id);
@@ -419,7 +465,7 @@ export function watchStream(id: string): boolean {
  * prima che il diretto fosse pronto): passo al diretto. Chiamata a ogni cambiamento.
  */
 export function maybeUpgradeStream(id: string) {
-  if (switching || inStream?.id === id || streamFailed.has(id) || !isDirect(id)) return;
+  if (switching || inStream?.id === id || streamFailed.has(id) || !videoDirect(id)) return;
   diag(`passo al diretto con ${id} durante la visione`);
   openIn(id);
 }
@@ -433,6 +479,7 @@ function openIn(id: string): boolean {
   pc.ontrack = (e) => {
     s.stream ??= new MediaStream();
     s.stream.addTrack(e.track);
+    if (linkInfo(id)?.via !== 'lan' && 'jitterBufferTarget' in e.receiver) e.receiver.jitterBufferTarget = 150;
     host?.changed();
   };
   pc.onconnectionstatechange = () => {
@@ -527,7 +574,7 @@ async function startOut(id: string) {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     const params = vt.sender.getParameters();
-    params.encodings = [{ ...(params.encodings?.[0] ?? {}), maxBitrate: tr.kbps * 1000, maxFramerate: tr.fps }];
+    params.encodings = [{ ...(params.encodings?.[0] ?? {}), maxBitrate: tr.kbps(peers.get(id)?.info.via === 'lan') * 1000, maxFramerate: tr.fps }];
     (params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference = tr.keep;
     await vt.sender.setParameters(params).catch(() => {});
     await send(id, { t: 'so', sdp: offer.sdp ?? '' });
@@ -561,13 +608,14 @@ async function onStreamSignal(from: string, msg: Signal) {
     if (msg.t === 'sa') {
       const o = outStreams.get(from);
       if (!o) return;
-      // partenza a 4 Mbit/s invece dei ~300 kbit/s standard: niente immagine sgranata nei primi secondi
-      // e mai sotto i 2 Mbit/s: con lo schermo fermo la stima della banda non sale da sola e Chrome
-      // scenderebbe a 640×360 (le righe SDP finiscono con \r\n: niente $ nella regex)
+      // partenza alta invece dei ~300 kbit/s standard: niente immagine sgranata nei primi secondi. In casa mai sotto
+      // i 2 Mbit/s (con lo schermo fermo Chrome scenderebbe a 640×360); fuori casa un minimo così alto
+      // intaserebbe una linea in affanno (le righe SDP finiscono con \r\n: niente $ nella regex)
+      const lan = peers.get(from)?.info.via === 'lan';
       const sdp = opusHq(
         msg.sdp.replace(
           /^(a=fmtp:\d+ [^\r\n]*(?:packetization-mode|tx-mode)[^\r\n]*)/gm,
-          '$1;x-google-start-bitrate=6000;x-google-min-bitrate=2000',
+          `$1;x-google-start-bitrate=${lan ? 6000 : 2500};x-google-min-bitrate=${lan ? 2000 : 500}`,
         ),
         true,
       );

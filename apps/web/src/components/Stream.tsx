@@ -4,7 +4,8 @@ import { ExternalLink, Maximize, Minimize, MonitorUp, MonitorX, Volume2, X } fro
 import { bindOutput } from '../lib/output';
 import { useApp, useSettings } from '../lib/store';
 import { applyAllVolumes, canShareScreen, screenTrack, startSharing, stopSharing, stopWatching } from '../lib/voice';
-import { directStream, directStreamStats } from '../lib/p2p';
+import { api } from '../lib/api';
+import { directStream, directStreamStats, streamStutters } from '../lib/p2p';
 import { useName } from '../lib/names';
 
 /** pulsante nella barra della voce */
@@ -39,7 +40,7 @@ export function ShareButton() {
       {open && (
         <div className="share-pop">
           <p className="small">
-            <strong>Qualità massima</strong> (1080p 60 fps): se la linea non regge si abbassa da sola e risale appena può.
+            <strong>1080p fino a 60 fps</strong>: se la linea non regge si abbassa la risoluzione, così resta fluido.
           </p>
           <p className="dim small">
             Parte solo quando qualcuno clicca «Guarda». Per l'audio del gioco scegli «Schermo intero» e spunta «Condividi audio
@@ -193,6 +194,11 @@ export function StreamStage() {
   const [stats, setStats] = useState('');
   useEffect(() => {
     let last: { bytes: number; t: number } | null = null;
+    // scatti negli ultimi 10 s: in diretto fuori casa si passa al server; nel registro per capire da dove vengono
+    // (con lo schermo fermo arrivano pochi fotogrammi: è uno scatto vero solo se si perdono anche pacchetti)
+    const frozen: { ms: number; lost: number }[] = [];
+    let prev: { ms: number; lost: number } | null = null;
+    let loggedAt = 0;
     const id = setInterval(async () => {
       const report = direct ? await directStreamStats() : await track?.getRTCStatsReport();
       let line = '';
@@ -203,11 +209,26 @@ export function StreamStage() {
         last = { bytes: s.bytesReceived, t: now };
         const codec = (report.get(s.codecId) as { mimeType?: string } | undefined)?.mimeType?.replace('video/', '') ?? '';
         line = `${codec ? codec + ' · ' : ''}${s.frameWidth ?? '?'}×${s.frameHeight ?? '?'} · ${Math.round(s.framesPerSecond ?? 0)} fps · ${(kbps / 1000).toFixed(1)} Mbit/s`;
+        const tot = { ms: (s.totalFreezesDuration ?? 0) * 1000, lost: (s.packetsLost ?? 0) + (s.nackCount ?? 0) };
+        if (prev) frozen.push({ ms: Math.max(0, tot.ms - prev.ms), lost: Math.max(0, tot.lost - prev.lost) });
+        prev = tot;
+        if (frozen.length > 5) frozen.shift();
       });
       setStats(line);
+      const ms = Math.round(frozen.reduce((a, b) => a + b.ms, 0));
+      const lost = frozen.reduce((a, b) => a + b.lost, 0);
+      if (watching && ms > 1500 && lost > 10 && frozen.length === 5) {
+        const detail = `${ms} ms fermi su 10 s, ${lost} pacchetti persi, ${line}`;
+        const moved = !!direct && streamStutters(watching, detail);
+        if (!moved && Date.now() - loggedAt > 60_000) {
+          loggedAt = Date.now();
+          void api.diag(`stream da ${watching} ${direct ? 'in diretto' : 'via server'} scatta: ${detail}`);
+        }
+        frozen.length = 0;
+      }
     }, 2000);
     return () => clearInterval(id);
-  }, [direct, track]);
+  }, [direct, track, watching]);
 
   if (!watching || !p) return null;
   return (
