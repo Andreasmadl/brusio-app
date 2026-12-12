@@ -585,6 +585,53 @@ export async function setPriority(on: boolean): Promise<void> {
 // 720p 30 fps (simulcast): chi ha la linea scarsa riceve quella, gli altri restano al massimo.
 export const STREAM = { w: 1920, h: 1080, fps: 60, kbpsServer: 6_000, kbpsLan: 15_000, kbpsDirect: 6_000 } as const;
 
+// La voce viene prima dello stream: se i pacchetti della mia voce verso il server si perdono mentre trasmetto,
+// la linea è piena (Starlink in salita ha ~20 Mbit/s) e lo stream si stringe finché la voce torna pulita.
+let guardTimer: ReturnType<typeof setInterval> | null = null;
+function guardUplink() {
+  if (guardTimer) clearInterval(guardTimer);
+  let scale = 1;
+  let good = 0;
+  let last: { sent: number; lost: number } | null = null;
+  void p2p.scaleOutStreams(1);
+  guardTimer = setInterval(async () => {
+    if (!app().sharing || !room) return stopGuard();
+    let sent = 0;
+    let lost = 0;
+    (await localTrack?.getRTCStatsReport().catch(() => undefined))?.forEach((s) => {
+      if (s.type === 'outbound-rtp' && s.kind === 'audio') sent += s.packetsSent ?? 0;
+      if (s.type === 'remote-inbound-rtp' && s.kind === 'audio') lost += s.packetsLost ?? 0;
+    });
+    const d = last && { sent: sent - last.sent, lost: lost - last.lost };
+    if (d && d.sent >= 0 && d.sent < 80) return; // sto zitto: con pochi pacchetti la misura non dice niente
+    last = { sent, lost };
+    if (!d || d.sent < 0) return;
+    const loss = d.lost / d.sent;
+    let next = scale;
+    if (loss > 0.03) {
+      good = 0;
+      next = Math.max(0.3, scale * 0.65);
+    } else if (loss < 0.01 && ++good >= 6) {
+      good = 0;
+      next = Math.min(1, scale * 1.25);
+    }
+    if (next === scale) return;
+    void api.diag(`stream al ${Math.round(next * 100)}%: persa il ${(loss * 100).toFixed(1)}% della mia voce`);
+    scale = next;
+    void p2p.scaleOutStreams(scale);
+    const sender = room.localParticipant.getTrackPublication(Track.Source.ScreenShare)?.track?.sender;
+    const params = sender?.getParameters();
+    if (!sender || !params?.encodings?.length) return;
+    const top = params.encodings.length - 1;
+    params.encodings.forEach((e, i) => (e.maxBitrate = (i === top ? STREAM.kbpsServer : 2_000) * 1000 * scale));
+    await sender.setParameters(params).catch(() => {});
+  }, 5_000);
+}
+function stopGuard() {
+  if (guardTimer) clearInterval(guardTimer);
+  guardTimer = null;
+}
+
 export async function startSharing(): Promise<void> {
   if (!room) return;
   const q = STREAM;
@@ -613,6 +660,7 @@ export async function startSharing(): Promise<void> {
     },
   );
   app().set({ sharing: true });
+  guardUplink();
   snapshot();
 }
 

@@ -4,7 +4,7 @@
 //   funziona solo se i due dispositivi si raggiungono direttamente (stessa LAN, o una VPN come Tailscale).
 // - Messaggi di segnalazione attraverso LiveKit (data channel, topic `brusio.p2p`, solo al destinatario).
 // - Si confronta il ping diretto con il percorso via server (ping mio + ping suo): si usa il diretto solo se è
-//   stabilmente più veloce (mediana di ~30 s); si torna al server se peggiora a lungo o se cade.
+//   nettamente e stabilmente più veloce (mediana di ~30 s); si torna al server se peggiora a lungo o se cade.
 // - Una volta collegati, ognuno manda la sua voce ANCHE per la via diretta (pochi kbit/s con DTX); ognuno decide
 //   per conto suo da dove ASCOLTARE l'altro: in modalità diretta la sua traccia sul server non si riceve più.
 //   La voce va comunque anche al server, per gli altri del canale e per l'indicatore di chi parla.
@@ -62,6 +62,8 @@ interface Peer {
   server: number[];
   /** fino a quando non si cambia percorso */
   holdUntil: number;
+  /** voce ricevuta in diretto: totale e ricostruita a ogni misura (per la qualità) */
+  heard: { total: number; gaps: number }[];
 }
 
 export interface P2PHost {
@@ -88,8 +90,11 @@ export interface P2PHost {
 const CONNECT_TIMEOUT = 8_000;
 // La scelta diretto/server si fa sulla mediana delle ultime misure, non su una sola: con una linea che oscilla
 // (47-137 ms visti su Starlink) si passava dall'uno all'altro ogni pochi secondi, e ogni passaggio è uno scatto.
-const BETTER_BY = 10;
-const WORSE_BY = 25;
+// Il server è in Milano e spesso va quanto il diretto: a parità si sta sul server, più regolare.
+const BETTER_BY = 15;
+const WORSE_BY = 0;
+/** parte della voce ricostruita dal browser (buchi veri, non silenzio) oltre la quale il diretto non va bene */
+const MAX_GAPS = 0.02;
 const SAMPLES = 8; // una ogni 4 s: ~30 s di storia
 const MIN_SAMPLES = 4; // fuori casa il diretto si usa dopo ~15 s di misure buone
 const HOLD = 30_000; // dopo un cambio non si cambia di nuovo per almeno 30 s
@@ -166,9 +171,10 @@ function newPeer(id: string, initiator: boolean): Peer {
     direct: [],
     server: [],
     holdUntil: 0,
+    heard: [],
   };
   // chi propone crea la linea audio; chi risponde usa quella dell'offerta (vedi onSignal)
-  if (initiator) pc.addTransceiver(host?.micTrack() ?? 'audio', { direction: 'sendrecv' });
+  if (initiator) preferRed(pc.addTransceiver(host?.micTrack() ?? 'audio', { direction: 'sendrecv' }));
   pc.onicecandidate = (e) => e.candidate && void send(id, { t: 'ice', c: e.candidate.toJSON() });
   pc.ontrack = (e) => attachAudio(p, e.streams[0] ?? new MediaStream([e.track]));
   pc.onconnectionstatechange = () => {
@@ -192,6 +198,34 @@ function newPeer(id: string, initiator: boolean): Peer {
   peers.set(id, p);
   host?.changed();
   return p;
+}
+
+/**
+ * RED: ogni pacchetto porta anche la voce di quello prima, così uno perso non si sente (come già fa la voce via
+ * server). Costa pochi kbit/s. Chi non lo supporta usa Opus normale.
+ */
+function preferRed(t: RTCRtpTransceiver) {
+  const codecs = RTCRtpReceiver.getCapabilities?.('audio')?.codecs ?? [];
+  if (!t.setCodecPreferences || !codecs.some((c) => c.mimeType.toLowerCase() === 'audio/red')) return;
+  const rank = (c: { mimeType: string }) => ['audio/red', 'audio/opus'].indexOf(c.mimeType.toLowerCase()) >>> 0;
+  try {
+    t.setCodecPreferences([...codecs].sort((a, b) => rank(a) - rank(b)));
+  } catch {
+    /* resta la scelta del browser */
+  }
+}
+
+/** quota di voce ricostruita negli ultimi ~30 s (0-1); null = troppo poca voce per dirlo */
+function gapsOf(p: Peer, stats: RTCStatsReport): number | null {
+  stats.forEach((s) => {
+    if (s.type === 'inbound-rtp' && s.kind === 'audio')
+      p.heard.push({ total: (s.totalSamplesReceived ?? 0) - (s.silentConcealedSamples ?? 0), gaps: (s.concealedSamples ?? 0) - (s.silentConcealedSamples ?? 0) });
+  });
+  if (p.heard.length > SAMPLES) p.heard.shift();
+  const a = p.heard[0];
+  const b = p.heard.at(-1);
+  if (!a || !b || b.total - a.total < 48_000 * 4) return null;
+  return Math.max(0, b.gaps - a.gaps) / (b.total - a.total);
 }
 
 /** niente collegamento diretto possibile: resta via server (senza ritentare finché qualcuno non rientra) */
@@ -318,9 +352,16 @@ async function evaluate(p: Peer) {
   }
   const direct = median(p.direct);
   const server = p.server.length ? median(p.server) : null;
+  const gaps = gapsOf(p, stats);
+  const broken = gaps !== null && gaps > MAX_GAPS;
   const now = Date.now();
   let state = p.info.state === 'prova' ? 'server' : p.info.state;
-  if (via === 'lan' && direct <= 10) {
+  if (broken && server !== null) {
+    // la voce arriva a pezzi: si passa al server, qualunque sia il ping
+    if (state === 'diretto') diag(`voce ${p.id} in diretto a pezzi: ${(gaps * 100).toFixed(1)}% ricostruita, ${direct} ms`);
+    state = 'server';
+    p.holdUntil = now + REST;
+  } else if (via === 'lan' && direct <= 10 && now >= p.holdUntil) {
     // stessa casa: sempre in diretto, senza aspettare
     if (server === null || direct < server) state = 'diretto';
   } else if (server !== null && p.direct.length >= MIN_SAMPLES && now >= p.holdUntil) {
@@ -355,6 +396,7 @@ export async function onSignal(from: string, raw: Uint8Array) {
       const mic = host?.micTrack();
       for (const t of p.pc.getTransceivers()) {
         t.direction = 'sendrecv';
+        preferRed(t);
         if (mic) await t.sender.replaceTrack(mic);
       }
       await flushIce(p);
@@ -540,6 +582,22 @@ function closeOut(id: string, notify = false) {
   o.pc.close();
 }
 
+/** lo stream lascia spazio alla voce (vedi guardUplink in voice.ts): 1 = qualità piena */
+let outScale = 1;
+export async function scaleOutStreams(k: number) {
+  outScale = k;
+  for (const [id, o] of outStreams)
+    for (const s of o.pc.getSenders()) {
+      if (s.track?.kind !== 'video') continue;
+      const params = s.getParameters();
+      const e = params.encodings?.[0];
+      const kbps = host?.screenTracks()?.kbps(peers.get(id)?.info.via === 'lan');
+      if (!e || !kbps || peers.get(id)?.info.via === 'lan') continue;
+      e.maxBitrate = kbps * 1000 * k;
+      await s.setParameters(params).catch(() => {});
+    }
+}
+
 /** ho smesso di trasmettere: chiudo tutti gli stream diretti */
 export function stopAllOutStreams() {
   for (const id of [...outStreams.keys()]) closeOut(id, true);
@@ -574,7 +632,7 @@ async function startOut(id: string) {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     const params = vt.sender.getParameters();
-    params.encodings = [{ ...(params.encodings?.[0] ?? {}), maxBitrate: tr.kbps(peers.get(id)?.info.via === 'lan') * 1000, maxFramerate: tr.fps }];
+    params.encodings = [{ ...(params.encodings?.[0] ?? {}), maxBitrate: tr.kbps(peers.get(id)?.info.via === 'lan') * 1000 * outScale, maxFramerate: tr.fps }];
     (params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference = tr.keep;
     await vt.sender.setParameters(params).catch(() => {});
     await send(id, { t: 'so', sdp: offer.sdp ?? '' });
