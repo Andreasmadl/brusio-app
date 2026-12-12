@@ -1,6 +1,6 @@
 import { AccessToken, DataPacket_Kind, RoomServiceClient, TrackSource, WebhookReceiver } from 'livekit-server-sdk';
 import type { Channel, ChannelPerms, DataMessage, PresenceMap, PresenceMember } from '@brusio/shared';
-import { ATTR_DEAFENED, ATTR_DEVICE, ATTR_SERVER_DEAF, ATTR_SILENCED, DATA_TOPIC } from '@brusio/shared';
+import { ATTR_DEAFENED, ATTR_DEVICE, ATTR_SERVER_DEAF, ATTR_SILENCED, ATTR_WATCHING, DATA_TOPIC, VIEWER_SEP } from '@brusio/shared';
 import { channelPerms, isPrivate } from '../perms.js';
 import type { Me } from '@brusio/shared';
 import { config } from '../config.js';
@@ -55,6 +55,55 @@ export async function makeToken(me: Me, channelId: string, deviceId: string): Pr
   return at.toJwt();
 }
 
+// ── spettatori: il secondo dispositivo di una persona che sta già parlando ──
+// Partecipanti NASCOSTI: gli altri client non li vedono (niente persona in più, niente suoni), non pubblicano
+// niente. Restano solo finché la stessa persona è in voce in quella stanza.
+const viewerOwner = (identity: string) => (identity.includes(VIEWER_SEP) ? identity.slice(0, identity.indexOf(VIEWER_SEP)) : null);
+const viewerGrant = (userId: string, channelId: string) => {
+  const p = channelPerms(userId, channelId);
+  return {
+    canPublish: false,
+    canPublishData: false,
+    canSubscribe: p.view && p.watch && !serverDeafened.has(userId),
+    hidden: true,
+  };
+};
+
+export async function makeViewerToken(me: Me, channelId: string, deviceId: string): Promise<string> {
+  const at = new AccessToken(config.livekitKey, config.livekitSecret, {
+    identity: `${me.id}${VIEWER_SEP}${deviceId}`,
+    name: me.displayName,
+    ttl: '6h',
+  });
+  // l'attributo «sto guardando X» serve a dirlo a chi trasmette
+  at.addGrant({ roomJoin: true, room: roomName(channelId), canUpdateOwnMetadata: true, ...viewerGrant(me.id, channelId) });
+  return at.toJwt();
+}
+
+async function removeViewers(userId: string) {
+  for (const r of await roomService.listRooms())
+    if (channelOf(r.name))
+      for (const p of await roomService.listParticipants(r.name))
+        if (viewerOwner(p.identity) === userId) await roomService.removeParticipant(r.name, p.identity).catch(() => {});
+}
+
+/** spettatori rimasti senza il loro dispositivo principale: da quando */
+const orphans = new Map<string, number>();
+function dropOrphans(room: string, parts: { identity: string }[]) {
+  for (const p of parts) {
+    const owner = viewerOwner(p.identity);
+    if (!owner) continue;
+    const key = `${room}/${p.identity}`;
+    if (parts.some((x) => x.identity === owner)) orphans.delete(key);
+    else if (!orphans.has(key)) orphans.set(key, Date.now());
+    // margine per chi ricarica la pagina o cambia canale (il client se ne va già da solo)
+    else if (Date.now() - orphans.get(key)! > 25_000) {
+      orphans.delete(key);
+      void roomService.removeParticipant(room, p.identity).catch(() => {});
+    }
+  }
+}
+
 /** dove è collegata adesso questa persona (stanza e dispositivo) */
 export async function userSessions(userId: string): Promise<{ room: string; channelId: string; deviceId: string }[]> {
   const out: { room: string; channelId: string; deviceId: string }[] = [];
@@ -95,6 +144,11 @@ export async function refreshVoicePerms(userId: string) {
         },
       })
       .catch(() => {});
+    for (const v of await roomService.listParticipants(s.room).catch(() => []))
+      if (viewerOwner(v.identity) === userId)
+        await roomService
+          .updateParticipant(s.room, v.identity, { permission: { ...viewerGrant(userId, s.channelId), canUpdateMetadata: true } })
+          .catch(() => {});
     presence.touch(s.room);
   }
 }
@@ -106,8 +160,9 @@ export async function refreshAllVoicePerms() {
   for (const id of ids) await refreshVoicePerms(id).catch(() => {});
 }
 
-/** toglie la persona da tutte le stanze (l'altro dispositivo riceve "PARTICIPANT_REMOVED") */
-export async function kickUser(userId: string) {
+/** toglie la persona da tutte le stanze (l'altro dispositivo riceve "PARTICIPANT_REMOVED"), spettatori compresi */
+export async function kickUser(userId: string, viewers = true) {
+  if (viewers) await removeViewers(userId).catch(() => {});
   for (const s of await userSessions(userId)) {
     await roomService.removeParticipant(s.room, userId).catch(() => {});
     presence.touch(s.room);
@@ -189,7 +244,7 @@ class PresenceStore {
     if (!ch) return;
     try {
       const parts = await roomService.listParticipants(room);
-      this.set(ch, parts.map(toMember));
+      this.set(ch, toMembers(parts));
     } catch {
       // stanza chiusa o non ancora creata
       this.set(ch, []);
@@ -205,7 +260,9 @@ class PresenceStore {
           const ch = channelOf(r.name);
           if (!ch) return;
           const parts = await roomService.listParticipants(r.name);
-          if (parts.length) next[ch] = parts.map(toMember);
+          dropOrphans(r.name, parts);
+          const members = toMembers(parts);
+          if (members.length) next[ch] = members;
         }),
       );
       if (JSON.stringify(next) !== JSON.stringify(this.map)) {
@@ -231,12 +288,24 @@ class PresenceStore {
   }
 }
 
-function toMember(p: {
+interface RoomPart {
   identity: string;
   name?: string;
   attributes?: Record<string, string>;
   tracks: { source: TrackSource; muted: boolean }[];
-}): PresenceMember {
+}
+
+/** le persone nella stanza: gli spettatori non contano, ma si segna chi stanno guardando */
+function toMembers(parts: RoomPart[]): PresenceMember[] {
+  return parts
+    .filter((p) => !viewerOwner(p.identity))
+    .map((p) => {
+      const w = parts.find((v) => viewerOwner(v.identity) === p.identity && v.attributes?.[ATTR_WATCHING])?.attributes?.[ATTR_WATCHING];
+      return w ? { ...toMember(p), alsoWatching: w } : toMember(p);
+    });
+}
+
+function toMember(p: RoomPart): PresenceMember {
   const mic = p.tracks.find((t) => t.source === TrackSource.MICROPHONE);
   return {
     userId: p.identity,

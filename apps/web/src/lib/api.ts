@@ -41,6 +41,17 @@ async function uploadImage<T>(url: string, image: Blob): Promise<T> {
   return (await res.json()) as T;
 }
 
+/** id di questo dispositivo/browser (stesso id = stesso dispositivo: niente domanda «usa questo») */
+export function deviceId(): string {
+  const k = 'brusio.device';
+  let id = localStorage.getItem(k);
+  if (!id) {
+    id = crypto.randomUUID().replace(/-/g, '').slice(0, 20);
+    localStorage.setItem(k, id);
+  }
+  return id;
+}
+
 export const api = {
   // passkey e inviti (fase 4)
   invite: (token: string) => call<InviteInfo>('GET', `/api/invites/${encodeURIComponent(token)}`),
@@ -117,6 +128,7 @@ export const api = {
   diag: (msg: string) => call<{ ok: boolean }>('POST', '/api/diag', { msg }).catch(() => undefined),
   token: (channelId: string, deviceId: string, takeover = false) =>
     call<TokenResponse>('POST', `/api/channels/${encodeURIComponent(channelId)}/token`, { deviceId, takeover }),
+  viewerToken: (channelId: string) => call<TokenResponse>('POST', `/api/channels/${encodeURIComponent(channelId)}/viewer`, { deviceId: deviceId() }),
   sounds: () => call<Sound[]>('GET', '/api/sounds'),
   users: () => call<PublicUser[]>('GET', '/api/users'),
   deleteSound: (id: string) => call<{ ok: true }>('DELETE', `/api/sounds/${encodeURIComponent(id)}`),

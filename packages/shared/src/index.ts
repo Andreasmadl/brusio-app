@@ -223,6 +223,8 @@ export interface PresenceMember {
   streaming: boolean;
   /** webcam accesa */
   camera: boolean;
+  /** di chi guarda lo schermo con un secondo dispositivo «solo stream» */
+  alsoWatching?: string;
 }
 
 /** channelId → presenti */
@@ -287,6 +289,8 @@ export const ATTR_DEAFENED = 'brusio.deaf';
 export const ATTR_DEVICE = 'brusio.device';
 /** Attributo: identity della persona di cui sto guardando lo schermo (vuoto = nessuno) */
 export const ATTR_WATCHING = 'brusio.watch';
+/** Identità dello spettatore (secondo dispositivo «solo stream»): id utente + questo + id dispositivo. `~` non esiste negli id. */
+export const VIEWER_SEP = '~tv~';
 /** Attributo: il mio ping verso il server in ms (aggiornato ogni 10 s) */
 export const ATTR_PING = 'brusio.ping';
 

@@ -627,3 +627,25 @@ button.link.back { justify-self: start; }
 .trim-row > button { display: inline-flex; align-items: center; gap: 6px; }
 .nudge { display: flex; align-items: center; gap: 6px; }
 .nudge button { min-width: 34px; padding: 4px 8px; }
+
+/* ── secondo dispositivo: solo lo stream ── */
+.viewer-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px; background: var(--bg-panel); border-radius: 8px; }
+.viewer-bar .grow { flex: 1; min-width: 180px; }
+.viewer-pick { display: flex; gap: 8px; flex-wrap: wrap; }
+.viewer-wait { flex: 1; display: grid; place-content: center; justify-items: center; gap: 10px; text-align: center; padding: 24px; }
+.viewer-tip { margin: 0; }
+.main.viewer .stage video { max-height: calc(100dvh - 230px); }
+.viewer-offer { display: grid; justify-items: center; gap: 10px; padding: 14px 20px; background: var(--bg-panel); border-radius: 8px; }
+.viewer-offer p { margin: 0; }
+.viewer-offer button { display: inline-flex; align-items: center; gap: 8px; }
+@media (max-width: 760px) {
+  .offer-mobile { width: 100%; padding: 4px 8px 12px; justify-content: center; }
+  .offer-mobile:empty { display: none !important; }
+  .offer-mobile .viewer-offer { width: 100%; }
+  .main.viewer .stage video { max-height: calc(100dvh - 300px); }
+}
+/* telefono in orizzontale: lo stream prende tutto lo spazio che può */
+@media (max-height: 480px) {
+  .main.viewer .viewer-tip, .main.viewer .viewer-bar .grow { display: none; }
+  .main.viewer .stage video { max-height: calc(100dvh - 110px); }
+}

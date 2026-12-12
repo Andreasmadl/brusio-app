@@ -7,6 +7,7 @@ import { applyAllVolumes, canShareScreen, screenTrack, startSharing, stopSharing
 import { api } from '../lib/api';
 import { directStream, directStreamStats, streamStutters } from '../lib/p2p';
 import { useName } from '../lib/names';
+import { applyViewerVolume, viewerTrack, viewerWatch } from '../lib/viewer';
 
 /** pulsante nella barra della voce */
 export function ShareButton() {
@@ -79,6 +80,11 @@ function toggleFullscreen(el: HTMLElement | null, d: Document = document) {
   }
   if (!el) return;
   const fe = el as FsEl;
+  // iPhone: a schermo intero può andare solo il video
+  if (!el.requestFullscreen && !fe.webkitRequestFullscreen) {
+    const v = el.querySelector('video') as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+    return v?.webkitEnterFullscreen?.();
+  }
   void (el.requestFullscreen ? el.requestFullscreen() : fe.webkitRequestFullscreen?.())?.catch?.(() => {});
 }
 function useIsFullscreen() {
@@ -129,14 +135,18 @@ export function StreamStage() {
   const watching = useApp((s) => s.watching);
   // si ridisegna quando cambiano i partecipanti (es. la traccia arriva)
   const p = useApp((s) => s.participants.find((x) => x.id === watching));
-  const name = useName(watching ?? undefined, p?.name ?? '');
+  // secondo dispositivo «solo stream»: stessa vista, ma la stanza è quella di lib/viewer.ts
+  const viewer = useApp((s) => s.viewer);
+  const viewed = viewer?.streams.find((x) => x.id === watching);
+  useApp((s) => s.videoTick);
+  const name = useName(watching ?? undefined, p?.name ?? viewed?.name ?? '');
   const volume = useSettings((s) => s.settings.streamVolume);
   const patch = useSettings((s) => s.patch);
   const boxRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const deafened = useApp((s) => s.deafened);
   const direct = watching ? directStream(watching) : null;
-  const track = watching && !direct ? screenTrack(watching) : undefined;
+  const track = watching && !direct ? (viewer ? viewerTrack(watching) : screenTrack(watching)) : undefined;
   const isFs = useIsFullscreen();
 
   // finestra separata: il video si vede lì, qui resta solo l'audio
@@ -230,7 +240,7 @@ export function StreamStage() {
     return () => clearInterval(id);
   }, [direct, track, watching]);
 
-  if (!watching || !p) return null;
+  if (!watching || !(p || viewed)) return null;
   return (
     <section className="stage" ref={boxRef}>
       <div className="stage-bar">
@@ -238,9 +248,9 @@ export function StreamStage() {
         <strong>{name}</strong>
         <span className="dim small">
           {direct
-            ? p.link?.via === 'lan'
+            ? p?.link?.via === 'lan'
               ? '🏠 in locale'
-              : p.link?.via === 'vpn'
+              : p?.link?.via === 'vpn'
                 ? '🔒 via VPN'
                 : '⚡ in diretto'
             : track
@@ -260,6 +270,7 @@ export function StreamStage() {
           onChange={(e) => {
             patch({ streamVolume: Number(e.target.value) });
             applyAllVolumes();
+            applyViewerVolume();
           }}
         />
         <button
@@ -281,7 +292,7 @@ export function StreamStage() {
         >
           {isFs ? <Minimize size={16} /> : <Maximize size={16} />}
         </button>
-        <button className="icon" title="Smetti di guardare" onClick={() => void stopWatching()}>
+        <button className="icon" title="Smetti di guardare" onClick={() => (viewer ? viewerWatch(null) : void stopWatching())}>
           <X size={16} />
         </button>
       </div>

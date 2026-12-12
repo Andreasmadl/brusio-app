@@ -142,6 +142,8 @@ interface AppState {
   nicknames: Record<string, string>;
   /** identity di chi sto guardando (null = nessuno) */
   watching: string | null;
+  /** questo è il secondo dispositivo: mostra solo lo stream (vedi lib/viewer.ts) */
+  viewer: { channelId: string; conn: 'connecting' | 'connected'; streams: { id: string; name: string }[] } | null;
   /** sto condividendo il mio schermo */
   sharing: boolean;
   /** nome e immagine del gruppo */
@@ -187,6 +189,7 @@ export const useApp = create<AppState>()((set) => ({
   users: [],
   nicknames: {},
   watching: null,
+  viewer: null,
   sharing: false,
   set: (p) => set(p),
 }));

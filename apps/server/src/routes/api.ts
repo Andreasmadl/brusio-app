@@ -3,7 +3,7 @@ import type { ServerEvent, TokenResponse, UserStatus } from '@brusio/shared';
 import { config } from '../config.js';
 import { getDb } from '../db/index.js';
 import { consumeLoginCode, createSession, destroySession, requireUser, sessionUser, toMe } from '../auth.js';
-import { kickUser, listChannels, makeToken, presence, userSessions, webhookReceiver, groupInfo } from '../livekit/index.js';
+import { kickUser, listChannels, makeToken, makeViewerToken, presence, userSessions, webhookReceiver, groupInfo } from '../livekit/index.js';
 import { bus } from '../bus.js';
 import { allRoles, channelPerms } from '../perms.js';
 import { announceOnline, connected, onlineMap, setAutoIdle } from '../online.js';
@@ -120,8 +120,25 @@ export async function apiRoutes(app: FastifyInstance) {
       });
       const other = sessions.find((s) => s.deviceId !== deviceId);
       if (other && !req.body?.takeover) return reply.code(409).send({ error: 'gia_connesso', channelId: other.channelId });
-      if (sessions.length) await kickUser(me.id);
+      if (sessions.length) await kickUser(me.id, false); // un eventuale secondo dispositivo «solo stream» resta
       const res: TokenResponse = { token: await makeToken(me, req.params.id, deviceId), url: config.livekitPublicUrl };
+      return res;
+    },
+  );
+
+  // secondo dispositivo «solo stream»: serve essere già in voce in quel canale
+  app.post<{ Params: { id: string }; Body: { deviceId?: string } }>(
+    '/api/channels/:id/viewer',
+    { preHandler: requireUser, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+    async (req, reply) => {
+      const me = req.user!;
+      const perms = channelPerms(me.id, req.params.id);
+      if (!perms.view || !perms.watch) return reply.code(403).send({ error: 'non_permesso', message: 'Non puoi guardare gli stream in questo canale.' });
+      const deviceId = String(req.body?.deviceId ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'sconosciuto';
+      const sessions = await userSessions(me.id);
+      if (!sessions.some((s) => s.channelId === req.params.id))
+        return reply.code(409).send({ error: 'non_in_voce', message: 'Prima entra nel canale con l’altro dispositivo.' });
+      const res: TokenResponse = { token: await makeViewerToken(me, req.params.id, deviceId), url: config.livekitPublicUrl };
       return res;
     },
   );

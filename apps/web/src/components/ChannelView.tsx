@@ -3,6 +3,7 @@ import { Headphones, HeadphoneOff, Mic, MicOff, PhoneOff, ShieldBan, Users, Volu
 import { useApp, useSettings, type VoiceParticipant } from '../lib/store';
 import { cameraTrack, canShareScreen, join, leave, setCamera, setDeafened, setMuted, startSharing, stopSharing, stopWatching, watch } from '../lib/voice';
 import { StreamStage } from './Stream';
+import { ViewerOffer, ViewerStage } from './ViewerStage';
 import { Avatar } from './Avatar';
 import { Name } from './Name';
 import { useName } from '../lib/names';
@@ -18,7 +19,8 @@ export function ChannelView() {
   const notice = useApp((s) => s.notice);
   const listOpen = useSettings((s) => s.settings.memberListOpen);
   const patch = useSettings((s) => s.patch);
-  const channel = channels.find((c) => c.id === channelId);
+  const viewer = useApp((s) => s.viewer);
+  const channel = channels.find((c) => c.id === (viewer?.channelId ?? channelId));
 
   const header = (
     <header className="main-header">
@@ -43,10 +45,13 @@ export function ChannelView() {
     <div className="main-wrap">
       {header}
       <div className="main-body">
-        {!channel ? (
+        {viewer ? (
+          <ViewerStage />
+        ) : !channel ? (
           <main className="main empty">
             <WelcomeLogo />
             {notice && <p className="notice">{notice}</p>}
+            <ViewerOffer />
             <p className="dim">Scegli un canale vocale a sinistra per entrare.</p>
             {channels.find((c) => c.perms.join) && (
               <button className="primary" onClick={() => void join(channels.find((c) => c.perms.join)!.id)}>
@@ -143,6 +148,7 @@ function Tile({ p }: { p: VoiceParticipant }) {
         {p.streaming && <span className="live-pill">LIVE</span>}
       </div>
       <div className="tile-info">
+        {p.streaming && p.watchers.length > 0 && <Watchers ids={p.watchers} />}
         {p.link && <LinkBadge link={p.link} />}
         {p.ping !== null && (
           <span className={`ping ${p.ping > 120 ? 'bad' : p.ping > 60 ? 'warn' : ''}`} title="Ping verso il server (andata e ritorno)">
@@ -153,6 +159,13 @@ function Tile({ p }: { p: VoiceParticipant }) {
       </div>
     </div>
   );
+}
+
+/** quanti guardano la diretta (passandoci sopra: chi) */
+function Watchers({ ids }: { ids: string[] }) {
+  const users = useApp((s) => s.users);
+  const nick = useApp((s) => s.nicknames);
+  return <span title={`Guarda: ${ids.map((id) => nick[id] ?? users.find((u) => u.id === id)?.displayName ?? '?').join(', ')}`}>👁 {ids.length}</span>;
 }
 
 /** barra dei comandi sotto i riquadri, come nelle chiamate di Discord */

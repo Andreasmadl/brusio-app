@@ -17,7 +17,8 @@ import {
 import { ATTR_CAMERA, ATTR_DEAFENED, ATTR_PING, ATTR_PRIORITY, ATTR_SERVER_DEAF, ATTR_SILENCED, ATTR_WATCHING, DATA_TOPIC, type DataMessage } from '@brusio/shared';
 import { chime } from './chimes';
 import { micEngine } from '../audio/engine';
-import { api, ApiError } from './api';
+import { api, ApiError, deviceId } from './api';
+import { stopViewer } from './viewer';
 import { applyOutput, audio, bindOutput, sinkOnContext } from './output';
 import { onSoundMessage, playPresenceSound } from './sounds';
 import { useApp, useSettings, type VoiceParticipant } from './store';
@@ -92,16 +93,6 @@ function syncSubscriptions() {
 /** ms di riserva per lo stream fuori casa: assorbe gli sbalzi della linea (Starlink, WiFi) invece di scattare */
 export const STREAM_BUFFER = 150;
 
-/** id di questo dispositivo/browser (stesso id = stesso dispositivo: niente domanda «usa questo») */
-function deviceId(): string {
-  const k = 'brusio.device';
-  let id = localStorage.getItem(k);
-  if (!id) {
-    id = crypto.randomUUID().replace(/-/g, '').slice(0, 20);
-    localStorage.setItem(k, id);
-  }
-  return id;
-}
 const settings = () => useSettings.getState().settings;
 
 function qualityName(q: ConnectionQuality): string {
@@ -175,7 +166,13 @@ function snapshot() {
       deafened: p.attributes[ATTR_DEAFENED] === '1',
       quality: qualityName(p.connectionQuality),
       streaming: !!screen && !screen.isMuted,
-      watchers: all.filter((o) => o !== p && o.attributes[ATTR_WATCHING] === p.identity).map((o) => o.identity),
+      watchers: [
+        ...new Set([
+          ...all.filter((o) => o !== p && o.attributes[ATTR_WATCHING] === p.identity).map((o) => o.identity),
+          // chi guarda da un secondo dispositivo: lo dice il server
+          ...(app().presence[app().channelId ?? ''] ?? []).filter((m) => m.alsoWatching === p.identity).map((m) => m.userId),
+        ]),
+      ],
       ping: isLocal ? myPing : Number(p.attributes[ATTR_PING]) || null,
       link: isLocal ? null : p2p.linkInfo(p.identity),
       silenced: p.attributes[ATTR_SILENCED] === '1',
@@ -203,6 +200,10 @@ function snapshot() {
   list.sort((a, b) => a.name.localeCompare(b.name, 'it'));
   app().set({ participants: list });
 }
+
+useApp.subscribe((s, prev) => {
+  if (room && s.presence !== prev.presence) snapshot();
+});
 
 let wasLive = new Set<string>();
 let prioActive = false;
@@ -259,6 +260,13 @@ p2p.initP2P({
 });
 
 export async function join(channelId: string, takeover = false, opts: { silent?: boolean; moved?: boolean } = {}) {
+  // qui sto solo guardando lo stream: entrare con la voce toglie l'altro dispositivo, quindi prima lo chiedo
+  const v = app().viewer;
+  if (v && !takeover) {
+    app().set({ takeover: { channelId, otherChannelId: v.channelId } });
+    return;
+  }
+  await stopViewer();
   const seq = ++joinSeq;
   await cleanup('idle', undefined, true);
   app().set({ takeover: undefined, notice: undefined });

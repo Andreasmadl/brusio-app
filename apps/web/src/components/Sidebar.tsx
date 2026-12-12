@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import type { UserStatus } from '@brusio/shared';
 import { api, ApiError } from '../lib/api';
+import { ViewerOffer } from './ViewerStage';
 import { useApp, useSettings } from '../lib/store';
 import { join, leave, setCamera, setDeafened, setMuted, setPriority, startSharing, stopSharing, canShareScreen } from '../lib/voice';
 import { Avatar, AvatarStatus, STATUS_LABEL } from './Avatar';
@@ -54,6 +55,8 @@ export function Sidebar() {
   const participants = useApp((s) => s.participants);
   const group = useApp((s) => s.group);
   const me = useApp((s) => s.me)!;
+  const viewing = useApp((s) => !!s.viewer);
+  const inCall = !!channelId || viewing; // su telefono: elenco chiuso, si vede la chiamata o lo stream
   const [navOpen, setNavOpen] = useState(false);
   const [dragOver, setDragOver] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -78,10 +81,10 @@ export function Sidebar() {
   }
 
   return (
-    <aside className={`sidebar ${channelId && !navOpen ? 'nav-collapsed' : ''}`}>
+    <aside className={`sidebar ${inCall && !navOpen ? 'nav-collapsed' : ''}`}>
       <header className="side-head">
         <span className="side-title">{group.name ?? 'Brusio'}</span>
-        {channelId && (
+        {inCall && (
           <button className="nav-toggle only-mobile" onClick={() => setNavOpen((o) => !o)} aria-label="Mostra i canali">
             Canali <ChevronDown size={16} style={{ transform: navOpen ? 'rotate(180deg)' : undefined }} />
           </button>
@@ -89,6 +92,11 @@ export function Sidebar() {
       </header>
 
       <nav className="channels">
+        {!inCall && (
+          <div className="only-mobile offer-mobile">
+            <ViewerOffer />
+          </div>
+        )}
         <div className="cat">
           <ChevronDown size={12} /> Canali vocali
         </div>
@@ -292,6 +300,7 @@ function UserPanel() {
   const canSpeak = useApp((s) => s.canSpeak);
   const set = useApp((s) => s.set);
   const silenced = useApp((s) => !!s.participants.find((p) => p.isLocal)?.silenced);
+  const viewing = useApp((s) => !!s.viewer);
   const [open, setOpen] = useState(false);
   const [custom, setCustom] = useState(me.customStatus ?? '');
   const [emoji, setEmoji] = useState(me.customEmoji ?? '');
@@ -309,17 +318,22 @@ function UserPanel() {
           <span className="up-sub">{me.customStatus ? `${me.customEmoji ?? ''} ${me.customStatus}` : STATUS_LABEL[shown]}</span>
         </span>
       </button>
-      <button
-        className={`icon ${muted || (inRoom && !canSpeak) ? 'off' : ''}`}
-        disabled={inRoom && !canSpeak}
-        onClick={() => void setMuted(!muted)}
-        title={micTitle}
-      >
-        {muted || (inRoom && !canSpeak) ? <MicOff size={20} /> : <Mic size={20} />}
-      </button>
-      <button className={`icon ${deafened ? 'off' : ''}`} onClick={() => void setDeafened(!deafened)} title={deafened ? 'Riattiva audio (Ctrl+Maiusc+D)' : 'Disattiva audio (Ctrl+Maiusc+D)'}>
-        {deafened ? <HeadphoneOff size={20} /> : <Headphones size={20} />}
-      </button>
+      {/* secondo dispositivo «solo stream»: questi tasti non fermerebbero il microfono dell'altro */}
+      {!viewing && (
+        <>
+          <button
+            className={`icon ${muted || (inRoom && !canSpeak) ? 'off' : ''}`}
+            disabled={inRoom && !canSpeak}
+            onClick={() => void setMuted(!muted)}
+            title={micTitle}
+          >
+            {muted || (inRoom && !canSpeak) ? <MicOff size={20} /> : <Mic size={20} />}
+          </button>
+          <button className={`icon ${deafened ? 'off' : ''}`} onClick={() => void setDeafened(!deafened)} title={deafened ? 'Riattiva audio (Ctrl+Maiusc+D)' : 'Disattiva audio (Ctrl+Maiusc+D)'}>
+            {deafened ? <HeadphoneOff size={20} /> : <Headphones size={20} />}
+          </button>
+        </>
+      )}
       <button className="icon" onClick={() => set({ settingsOpen: true, settingsSection: undefined })} title="Impostazioni">
         <Settings size={20} />
       </button>
