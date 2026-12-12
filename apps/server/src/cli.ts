@@ -79,12 +79,13 @@ switch (cmd) {
     break;
   }
   case 'elimina-utente': {
-    // solo per account di prova o creati per errore: niente suoni caricati
+    // solo per account di prova o creati per errore: niente suoni in uso (quelli già eliminati non contano)
     const u = userByName(args[0] ?? '');
-    const n = (db.prepare('SELECT COUNT(*) AS n FROM sounds WHERE owner_id = ?').get(u.id) as { n: number }).n;
+    const n = (db.prepare('SELECT COUNT(*) AS n FROM sounds WHERE owner_id = ? AND deleted_at IS NULL').get(u.id) as { n: number }).n;
     if (n) throw new Error(`${u.username} ha ${n} suoni: bloccalo dal pannello invece di eliminarlo`);
     db.transaction(() => {
       db.prepare('DELETE FROM invites WHERE created_by = ?').run(u.id); // i suoi link smettono di funzionare
+      db.prepare('DELETE FROM sounds WHERE owner_id = ? AND deleted_at IS NOT NULL').run(u.id);
       db.prepare('DELETE FROM users WHERE id = ?').run(u.id);
     })();
     console.log(`utente eliminato: ${u.username}`);

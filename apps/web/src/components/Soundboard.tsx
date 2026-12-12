@@ -3,6 +3,9 @@ import { Pencil, Play, Plus, Search, Trash2, Volume1, X } from 'lucide-react';
 import { LIMITS, type Sound } from '@brusio/shared';
 import { api, ApiError } from '../lib/api';
 import { MIN_SOUND_VOLUME, playFile, soundVolume } from '../lib/sounds';
+import { EmojiPicker } from './EmojiPicker';
+import { Trimmer, type Range } from './Trimmer';
+import { cut, openSound, toWav } from '../lib/trim';
 import { useApp, useSettings } from '../lib/store';
 
 /** icona dei preferiti: falce e martello (al posto della stellina) */
@@ -211,7 +214,7 @@ export function SoundsAdmin() {
           <li key={s.id}>
             {edit?.id === s.id ? (
               <>
-                <input className="emoji-in" value={edit.emoji} maxLength={4} onChange={(e) => setEdit({ ...edit, emoji: e.target.value })} aria-label="Emoji" />
+                <EmojiPicker value={edit.emoji} onChange={(emoji) => setEdit({ ...edit, emoji })} name={edit.name} />
                 <input className="grow" autoFocus value={edit.name} maxLength={32} onChange={(e) => setEdit({ ...edit, name: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && save()} />
                 <button className="primary" onClick={save}>
                   Salva
@@ -266,14 +269,34 @@ function UploadDialog({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<Sound | null>(null);
-  const preview = useRef<HTMLAudioElement | null>(null);
+  /** audio aperto nel browser, da tagliare; null = il browser non sa leggerlo e si carica il file così com'è */
+  const [buf, setBuf] = useState<AudioBuffer | null>(null);
+  const [range, setRange] = useState<Range>({ start: 0, end: 0 });
+  const [opening, setOpening] = useState(false);
+  const picked = useRef(0);
 
-  function pick(f: File | undefined) {
-    setErr(null);
+  async function pick(f: File | undefined) {
     if (!f) return;
-    if (f.size > LIMITS.uploadMaxBytes) return setErr('File troppo grande: massimo 1 MB');
+    const n = ++picked.current;
+    setErr(null);
+    setFile(null);
+    setBuf(null);
+    setOpening(true);
+    try {
+      const b = await openSound(f);
+      if (n !== picked.current) return;
+      setBuf(b);
+      setRange({ start: 0, end: Math.min(b.duration, LIMITS.boardMaxMs / 1000) });
+    } catch (e) {
+      if (n !== picked.current) return;
+      // EncodingError = formato che il browser non legge: ci prova il server, se il file è piccolo
+      if (!(e instanceof DOMException)) return setErr(e instanceof Error ? e.message : 'File non leggibile.');
+      if (f.size > LIMITS.uploadMaxBytes) return setErr('Il browser non riesce ad aprire questo formato. Prova con un MP3, un WAV o un M4A.');
+    } finally {
+      if (n === picked.current) setOpening(false);
+    }
     setFile(f);
-    if (!name) setName(f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').slice(0, 32));
+    setName((old) => old || f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim().slice(0, 32));
   }
 
   async function upload() {
@@ -281,7 +304,8 @@ function UploadDialog({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setErr(null);
     try {
-      setDone(await api.uploadSound(file, name.trim(), emoji.trim()));
+      const piece = buf ? toWav(await cut(buf, range.start, range.end)) : file;
+      setDone(await api.uploadSound(piece, name.trim(), emoji.trim()));
     } catch (e) {
       setErr(e instanceof ApiError ? (e.userMessage ?? 'Caricamento non riuscito') : 'Caricamento non riuscito');
     } finally {
@@ -309,32 +333,26 @@ function UploadDialog({ onClose }: { onClose: () => void }) {
           {!done ? (
             <>
               <p className="dim small">
-                Qualsiasi file audio fino a 1 MB e {LIMITS.boardMaxMs / 1000} secondi. Il server toglie il silenzio iniziale e
-                porta il volume allo stesso livello degli altri suoni.
+                Scegli un file audio, anche una canzone intera, e taglia la parte che vuoi: fino a {LIMITS.boardMaxMs / 1000} secondi.
               </p>
-              <input type="file" accept="audio/*,video/*,.mp3,.ogg,.wav,.m4a,.opus,.webm,.flac" onChange={(e) => pick(e.target.files?.[0])} />
+              <input type="file" accept="audio/*,video/*,.mp3,.ogg,.wav,.m4a,.opus,.webm,.flac" onChange={(e) => void pick(e.target.files?.[0])} />
+              {opening && <p className="dim small">Apro il file…</p>}
               {file && (
                 <>
-                  <div className="two-cols">
-                    <label className="field">
-                      <span>Nome</span>
-                      <input value={name} onChange={(e) => setName(e.target.value)} maxLength={32} />
-                    </label>
-                    <label className="field">
-                      <span>Emoji (facoltativa)</span>
-                      <input value={emoji} onChange={(e) => setEmoji(e.target.value)} maxLength={16} placeholder="🔊" />
-                    </label>
+                  {buf ? (
+                    <Trimmer buf={buf} value={range} onChange={setRange} />
+                  ) : (
+                    <p className="dim small">Questo formato non si può tagliare qui: verrà caricato intero, se dura al massimo {LIMITS.boardMaxMs / 1000} secondi.</p>
+                  )}
+                  <label className="field">
+                    <span>Nome</span>
+                    <input value={name} onChange={(e) => setName(e.target.value)} maxLength={32} />
+                  </label>
+                  <div className="field">
+                    <span>Emoji</span>
+                    <EmojiPicker inline value={emoji} onChange={setEmoji} name={name} />
                   </div>
                   <div className="row">
-                    <button
-                      onClick={() => {
-                        preview.current?.pause();
-                        preview.current = new Audio(URL.createObjectURL(file));
-                        void preview.current.play();
-                      }}
-                    >
-                      Ascolta
-                    </button>
                     <button className="primary" disabled={busy || !name.trim()} onClick={() => void upload()}>
                       {busy ? 'Conversione…' : 'Carica'}
                     </button>
