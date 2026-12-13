@@ -674,7 +674,7 @@ button.link.back { justify-self: start; }
 /* riquadri: mai più larghi della loro colonna (altezza minima + 16:9 li facevano sovrapporre) */
 .tile { width: 100%; min-width: 0; }
 /* con lo stream aperto i riquadri sono una striscia bassa sotto il video */
-.main.call:has(.stage) .grid { flex: none; grid-template-columns: repeat(auto-fit, minmax(170px, 260px)); grid-auto-rows: auto; justify-content: center; }
+.main.call:has(.stage) .grid { flex: none; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); grid-auto-rows: auto; }
 .main.call:has(.stage) .tile { aspect-ratio: auto; height: 118px; min-height: 0; }
 .main.call:has(.stage) .tile .avatar { width: 52px !important; height: 52px !important; font-size: 21px !important; }
 .main.call:has(.stage) .tile-info { left: 8px; justify-content: flex-end; flex-wrap: wrap; gap: 4px; }
