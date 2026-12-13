@@ -83,6 +83,8 @@ export interface P2PHost {
     fps: number;
     keep: RTCDegradationPreference;
   };
+  /** chi sta guardando il mio schermo (una voce per dispositivo; i secondi dispositivi hanno un id a parte) */
+  watchers: () => string[];
   /** lo stream diretto non è riuscito: guardare via server */
   streamFallback: (id: string) => void;
 }
@@ -606,8 +608,23 @@ export function stopAllOutStreams() {
 /** chi guarda in diretto il mio schermo */
 export const directWatchers = () => [...outStreams.keys()];
 
+// Ogni spettatore in diretto è una copia in più dello stream che esce dalla MIA linea; dal server invece ne basta
+// una per tutti. Quindi fuori casa il diretto si usa solo se guarda UNA persona; in casa sempre (niente internet).
+const inHouse = (id: string) => peers.get(id)?.info.via === 'lan';
+/** spettatori che costano banda in salita, escluso `except` */
+const farWatchers = (except?: string) => (host?.watchers() ?? []).filter((id) => id !== except && !(inHouse(id) && outStreams.has(id)));
+
+/** chiamata quando cambia chi guarda: da due spettatori fuori casa in su, tutti sul server */
+export function limitOutStreams() {
+  const far = [...outStreams.keys()].filter((id) => !inHouse(id));
+  if (!far.length || farWatchers().length < 2) return;
+  diag(`il mio stream passa tutto dal server: ${farWatchers().length} spettatori fuori casa, basta una copia`);
+  for (const id of far) closeOut(id, true);
+}
+
 async function startOut(id: string) {
   closeOut(id);
+  if (!inHouse(id) && farWatchers(id).length) return void send(id, { t: 'su', o: 1 }); // c'è già chi guarda: via server
   const tr = host?.screenTracks();
   // decide chi guarda (la sua voce mi arriva in diretto); qui basta che il collegamento ci sia
   if (!tr?.video || peers.get(id)?.pc.connectionState !== 'connected') {

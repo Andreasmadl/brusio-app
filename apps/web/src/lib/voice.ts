@@ -1,5 +1,6 @@
 // Sessione vocale: un canale alla volta. Pubblica la traccia elaborata dal MicEngine.
 import {
+  type AudioCaptureOptions,
   ConnectionQuality,
   DisconnectReason,
   LocalAudioTrack,
@@ -199,6 +200,7 @@ function snapshot() {
   if (w && !list.some((x) => x.id === w && x.streaming)) void stopWatching();
   list.sort((a, b) => a.name.localeCompare(b.name, 'it'));
   app().set({ participants: list });
+  if (app().sharing) p2p.limitOutStreams();
 }
 
 useApp.subscribe((s, prev) => {
@@ -211,7 +213,9 @@ let prioActive = false;
 /** volume della voce di una persona per me: 0 se l'ho silenziata o ho il deafen; più basso se parla qualcuno con priorità */
 function voiceVolume(id: string): number {
   if (app().deafened || settings().mutedUsers.includes(id)) return 0;
-  const v = settings().userVolumes[id] ?? 1;
+  const pos = settings().userVolumes[id] ?? 1;
+  // sotto il 100% il cursore segue l'orecchio: con una scala lineare a metà corsa si sente quasi uguale (-6 dB)
+  const v = pos < 1 ? pos * pos : pos;
   const pr = room?.remoteParticipants.get(id)?.attributes[ATTR_PRIORITY] === '1';
   return prioActive && !pr ? v * 0.3 : v;
 }
@@ -252,6 +256,15 @@ p2p.initP2P({
       fps: q.fps,
       keep: 'maintain-framerate' as RTCDegradationPreference,
     };
+  },
+  watchers: () => {
+    const me = room?.localParticipant.identity;
+    if (!room || !me) return [];
+    return [
+      ...[...room.remoteParticipants.values()].filter((p) => p.attributes[ATTR_WATCHING] === me).map((p) => p.identity),
+      // secondi dispositivi «solo stream» (anche il mio): guardano sempre dal server
+      ...(app().presence[app().channelId ?? ''] ?? []).filter((m) => m.alsoWatching === me).map((m) => `${m.userId}~2`),
+    ];
   },
   streamFallback: () => {
     syncSubscriptions();
@@ -638,7 +651,9 @@ export async function startSharing(): Promise<void> {
   await room.localParticipant.setScreenShareEnabled(
     true,
     {
-      audio: true,
+      // restrictOwnAudio: senza l'audio di Brusio. Altrimenti chi guarda sente le voci del canale due volte, e sulla
+      // copia dentro lo stream il volume per persona non ha effetto. Audio del gioco così com'è, senza filtri da voce.
+      audio: { restrictOwnAudio: true, echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2 } as AudioCaptureOptions,
       systemAudio: 'include',
       contentHint: 'motion',
       selfBrowserSurface: 'exclude',
