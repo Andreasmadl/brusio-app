@@ -254,6 +254,27 @@ select { cursor: pointer; }
 .stage { background: #000; border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; flex: none; }
 .stage video { width: 100%; max-height: 62vh; background: #000; display: block; object-fit: contain; }
 .stage:fullscreen video { max-height: none; height: 100%; }
+.stage-frame { position: relative; display: flex; align-items: center; min-height: 0; background: #000; }
+.stage:fullscreen .stage-frame { flex: 1; }
+/* passaggio diretto ↔ server: ultima immagine ferma che sfuma, e il percorso del video */
+.stage-hold { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0; pointer-events: none; transition: opacity 0.6s ease, filter 0.6s ease; }
+.stage-hold.on { opacity: 1; filter: blur(3px) brightness(0.75); transition: none; }
+.path-change { position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: max-content; max-width: min(340px, 88%); display: grid; justify-items: center; gap: 6px; padding: 14px 20px; text-align: center; background: rgba(19, 20, 18, 0.9); border: 1px solid var(--border); border-radius: 12px; pointer-events: none; animation: pc-show 3.6s ease both; }
+.path-change .small { color: var(--text-2); text-wrap: balance; }
+.pc-route { display: flex; align-items: center; gap: 8px; color: var(--text-2); }
+.pc-mid { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--accent); color: #fff; animation: pc-pop 0.5s 0.15s cubic-bezier(0.3, 1.6, 0.6, 1) both; }
+.to-server .pc-mid { background: #3f6f8f; }
+.pc-line { position: relative; width: 46px; height: 3px; border-radius: 2px; background: var(--border); overflow: hidden; }
+.pc-line::after { content: ''; position: absolute; inset: 0; width: 18px; border-radius: 2px; background: #a9cf63; animation: pc-run 0.9s linear infinite; }
+.to-server .pc-line::after { background: #7fb9dd; }
+.pc-line.late::after { animation-delay: 0.45s; }
+@keyframes pc-run { from { transform: translateX(-20px); } to { transform: translateX(48px); } }
+@keyframes pc-pop { from { transform: scale(0.3); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes pc-show { 0% { opacity: 0; transform: scale(0.94); } 7%, 85% { opacity: 1; transform: none; } 100% { opacity: 0; transform: scale(0.98); } }
+@media (prefers-reduced-motion: reduce) {
+  .pc-line::after, .pc-mid { animation: none; }
+  .stage-hold { transition: none; }
+}
 .stage-bar { display: flex; align-items: center; gap: 10px; padding: 8px 12px; background: var(--bg-panel); flex-wrap: wrap; }
 .stage-bar input[type='range'] { width: 110px; }
 .stage-popped { padding: 28px 16px; text-align: center; }
@@ -648,4 +669,20 @@ button.link.back { justify-self: start; }
 @media (max-height: 480px) {
   .main.viewer .viewer-tip, .main.viewer .viewer-bar .grow { display: none; }
   .main.viewer .stage video { max-height: calc(100dvh - 110px); }
+}
+
+/* riquadri: mai più larghi della loro colonna (altezza minima + 16:9 li facevano sovrapporre) */
+.tile { width: 100%; min-width: 0; }
+/* con lo stream aperto i riquadri sono una striscia bassa sotto il video */
+.main.call:has(.stage) .grid { flex: none; grid-template-columns: repeat(auto-fit, minmax(170px, 260px)); grid-auto-rows: auto; justify-content: center; }
+.main.call:has(.stage) .tile { aspect-ratio: auto; height: 118px; min-height: 0; }
+.main.call:has(.stage) .tile .avatar { width: 52px !important; height: 52px !important; font-size: 21px !important; }
+.main.call:has(.stage) .tile-info { left: 8px; justify-content: flex-end; flex-wrap: wrap; gap: 4px; }
+.main.call:has(.stage) .watch-btn { top: auto; bottom: 34px; transform: translateX(-50%); min-height: 28px; padding: 3px 10px; font-size: 0.8rem; white-space: nowrap; }
+/* «Smetti di guardare» c'è già sopra il video: qui solo passandoci sopra */
+.main.call:has(.stage) .watch-btn.on { opacity: 0; }
+.main.call:has(.stage) .tile:hover .watch-btn.on, .main.call:has(.stage) .watch-btn.on:focus-visible { opacity: 1; }
+@media (max-width: 760px) {
+  .main.call:has(.stage) .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .main.call:has(.stage) .tile { height: 104px; }
 }

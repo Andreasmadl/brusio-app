@@ -1,11 +1,11 @@
 // Condivisione schermo: pulsante per condividere, «Guarda» sulle schede, riquadro dello stream.
 import { useEffect, useRef, useState } from 'react';
-import { ExternalLink, Maximize, Minimize, MonitorUp, MonitorX, Volume2, X } from 'lucide-react';
+import { Cloud, ExternalLink, Eye, House, Maximize, Monitor, Zap, Minimize, MonitorUp, MonitorX, Volume2, X } from 'lucide-react';
 import { bindOutput } from '../lib/output';
 import { useApp, useSettings } from '../lib/store';
 import { applyAllVolumes, canShareScreen, screenTrack, startSharing, stopSharing, stopWatching } from '../lib/voice';
 import { api } from '../lib/api';
-import { directStream, directStreamStats, streamStutters } from '../lib/p2p';
+import { directStream, directStreamStats, streamShared, streamStutters } from '../lib/p2p';
 import { useName } from '../lib/names';
 import { applyViewerVolume, viewerTrack, viewerWatch } from '../lib/viewer';
 
@@ -130,6 +130,39 @@ background:#0009;padding:6px 12px;border-radius:14px;transition:opacity .6s}`;
   return { win, video };
 }
 
+type StreamPath = 'direct' | 'lan' | 'server';
+interface Move {
+  to: StreamPath;
+  /** al server perché guardano in più persone */
+  shared: boolean;
+  key: number;
+}
+const PATH_TEXT = {
+  direct: { icon: Zap, title: 'Ora in diretto', why: 'Guardi solo tu: il video arriva senza passare dal server.' },
+  lan: { icon: House, title: 'Ora in locale', why: 'Siete nella stessa casa: il video non passa da internet.' },
+  server: { icon: Cloud, title: 'Ora dal server', why: 'Qui il video arriva più stabile.' },
+} as const;
+
+/** animazione del cambio di percorso: da chi trasmette a me, passando (o no) dal server */
+function PathChange({ move }: { move: Move }) {
+  const t = PATH_TEXT[move.to];
+  return (
+    <div className={`path-change to-${move.to}`} role="status">
+      <div className="pc-route" aria-hidden>
+        <Monitor size={22} />
+        <span className="pc-line" />
+        <span className="pc-mid">
+          <t.icon size={22} />
+        </span>
+        <span className="pc-line late" />
+        <Eye size={22} />
+      </div>
+      <strong>{t.title}</strong>
+      <span className="small">{move.to === 'server' && move.shared ? 'Guardate in più persone: il video parte una volta sola e il server lo gira a tutti.' : t.why}</span>
+    </div>
+  );
+}
+
 /** riquadro grande con lo schermo di chi sto guardando */
 export function StreamStage() {
   const watching = useApp((s) => s.watching);
@@ -148,6 +181,48 @@ export function StreamStage() {
   const direct = watching ? directStream(watching) : null;
   const track = watching && !direct ? (viewer ? viewerTrack(watching) : screenTrack(watching)) : undefined;
   const isFs = useIsFullscreen();
+
+  // passaggio tra diretto e server: l'ultima immagine resta ferma e sfuma nella nuova, con scritto cosa succede
+  const holdRef = useRef<HTMLCanvasElement>(null);
+  const frameRef = useRef<HTMLDivElement>(null);
+  const [move, setMove] = useState<Move | null>(null);
+  const [holding, setHolding] = useState(false);
+  const last = useRef<{ id: string | null; path: StreamPath | null }>({ id: null, path: null });
+  const path: StreamPath | null = direct ? (p?.link?.via === 'lan' ? 'lan' : 'direct') : track ? 'server' : null;
+  const grab = () => {
+    const el = videoRef.current;
+    const cv = holdRef.current;
+    if (!el?.videoWidth || !cv) return;
+    cv.width = el.videoWidth;
+    cv.height = el.videoHeight;
+    cv.getContext('2d')?.drawImage(el, 0, 0);
+    if (frameRef.current) frameRef.current.style.minHeight = `${el.clientHeight}px`; // senza video il riquadro si accorcerebbe
+  };
+  useEffect(() => {
+    const was = last.current;
+    if (was.id !== watching) {
+      last.current = { id: watching, path };
+      setMove(null);
+      setHolding(false);
+      if (frameRef.current) frameRef.current.style.minHeight = '';
+      return;
+    }
+    if (!path || path === was.path) return;
+    last.current = { id: watching, path };
+    if (!was.path || !watching) return;
+    const key = Date.now();
+    setMove({ to: path, shared: streamShared(watching), key });
+    setHolding(true);
+    const el = videoRef.current as (HTMLVideoElement & { requestVideoFrameCallback?: (cb: () => void) => number }) | null;
+    const shown = () => {
+      setHolding(false);
+      if (frameRef.current) frameRef.current.style.minHeight = '';
+    };
+    // il primo fotogramma del percorso nuovo; se il browser non lo dice, dopo 2 s si toglie comunque
+    el?.requestVideoFrameCallback?.(shown);
+    setTimeout(shown, 2_000);
+    setTimeout(() => setMove((m) => (m?.key === key ? null : m)), 3_600);
+  }, [path, watching]);
 
   // finestra separata: il video si vede lì, qui resta solo l'audio
   const [popup, setPopup] = useState<{ win: Window; video: HTMLVideoElement } | null>(null);
@@ -183,6 +258,7 @@ export function StreamStage() {
         void el.play().catch(() => {});
       });
       return () => {
+        grab();
         unbind();
         el.srcObject = null;
         el.muted = true;
@@ -191,6 +267,7 @@ export function StreamStage() {
     if (!track) return;
     track.attach(el);
     return () => {
+      grab();
       track.detach(el);
     };
   }, [track, direct]);
@@ -304,6 +381,7 @@ export function StreamStage() {
           </button>
         </div>
       )}
+      <div className="stage-frame" ref={frameRef}>
       <video
         ref={videoRef}
         autoPlay
@@ -315,6 +393,9 @@ export function StreamStage() {
         onPause={(e) => void e.currentTarget.play().catch(() => {})}
         onDoubleClick={() => toggleFullscreen(boxRef.current)}
       />
+      {!popup && <canvas ref={holdRef} className={`stage-hold ${holding ? 'on' : ''}`} aria-hidden />}
+      {!popup && move && <PathChange key={move.key} move={move} />}
+      </div>
     </section>
   );
 }

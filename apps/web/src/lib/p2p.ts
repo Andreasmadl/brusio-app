@@ -42,7 +42,9 @@ type Signal =
   | { t: 'so' | 'sa'; sdp: string }
   // o = 1: il messaggio viene da chi trasmette (serve se due persone si guardano a vicenda)
   | { t: 'si'; c: RTCIceCandidateInit; o?: 1 }
-  | { t: 'su'; o?: 1 };
+  // m = 1 (solo da chi trasmette): guardate in più persone, per ora passa al server; sd = sei rimasto solo, riprova il diretto
+  | { t: 'su'; o?: 1; m?: 1 }
+  | { t: 'sd' };
 
 interface Peer {
   id: string;
@@ -64,6 +66,8 @@ interface Peer {
   holdUntil: number;
   /** voce ricevuta in diretto: totale e ricostruita a ogni misura (per la qualità) */
   heard: { total: number; gaps: number }[];
+  /** la voce in diretto arrivava a pezzi: fino ad allora niente video in diretto */
+  brokenUntil: number;
 }
 
 export interface P2PHost {
@@ -174,6 +178,7 @@ function newPeer(id: string, initiator: boolean): Peer {
     server: [],
     holdUntil: 0,
     heard: [],
+    brokenUntil: 0,
   };
   // chi propone crea la linea audio; chi risponde usa quella dell'offerta (vedi onSignal)
   if (initiator) preferRed(pc.addTransceiver(host?.micTrack() ?? 'audio', { direction: 'sendrecv' }));
@@ -356,6 +361,7 @@ async function evaluate(p: Peer) {
   const server = p.server.length ? median(p.server) : null;
   const gaps = gapsOf(p, stats);
   const broken = gaps !== null && gaps > MAX_GAPS;
+  if (broken) p.brokenUntil = Date.now() + REST;
   const now = Date.now();
   let state = p.info.state === 'prova' ? 'server' : p.info.state;
   if (broken && server !== null) {
@@ -388,7 +394,7 @@ export async function onSignal(from: string, raw: Uint8Array) {
     return;
   }
   if (msg.t === 'bye') return removePeer(from);
-  if (msg.t === 'sw' || msg.t === 'so' || msg.t === 'sa' || msg.t === 'si' || msg.t === 'su') return onStreamSignal(from, msg);
+  if (msg.t === 'sw' || msg.t === 'so' || msg.t === 'sa' || msg.t === 'si' || msg.t === 'su' || msg.t === 'sd') return onStreamSignal(from, msg);
   let p = peers.get(from);
   try {
     if (msg.t === 'offer') {
@@ -442,7 +448,8 @@ export function refreshMic() {
 }
 
 // ── stream dello schermo in diretto ───────────────────────────────────────────
-// Si prova SOLO se la voce di quella persona arriva già in diretta (quindi la via diretta è più veloce).
+// Con un solo spettatore fuori casa si usa il diretto appena il collegamento regge (vedi videoDirect); da due in su
+// passa tutto dal server. Nei passaggi il percorso vecchio resta acceso finché il nuovo non mostra un fotogramma.
 // Chi trasmette apre una connessione apposta per ogni spettatore diretto; gli altri guardano via server.
 
 interface InStream {
@@ -452,9 +459,19 @@ interface InStream {
   pendingIce: RTCIceCandidateInit[];
   timer: ReturnType<typeof setTimeout> | null;
   ok: boolean;
+  /** stavo già guardando via server: il server resta finché il diretto non è pronto */
+  upgrade: boolean;
+  /** sto tornando al server: il diretto resta finché il server non è pronto */
+  leaving: boolean;
 }
 let inStream: InStream | null = null;
-const outStreams = new Map<string, { pc: RTCPeerConnection; pendingIce: RTCIceCandidateInit[] }>();
+interface OutStream {
+  pc: RTCPeerConnection;
+  pendingIce: RTCIceCandidateInit[];
+  /** lo spettatore sta passando al server: si chiude tra poco */
+  closing?: boolean;
+}
+const outStreams = new Map<string, OutStream>();
 
 /** statistiche dello stream che sto guardando in diretto (per la riga sotto al nome) */
 export async function directStreamStats(): Promise<RTCStatsReport | null> {
@@ -464,15 +481,34 @@ export async function directStreamStats(): Promise<RTCStatsReport | null> {
 /** stream che sto ricevendo in diretto da questa persona (null = non in diretto, o non ancora arrivato) */
 export const directStream = (id: string): MediaStream | null => (inStream?.id === id && inStream.ok ? inStream.stream : null);
 /** sto guardando (o provando a guardare) in diretto: lo schermo dal server non si riceve */
-export const isStreamDirect = (id: string) => inStream?.id === id;
+export const isStreamDirect = (id: string) => inStream?.id === id && !inStream.leaving && (inStream.ok || !inStream.upgrade);
+/** passato al server solo perché guardano in più persone */
+export const streamShared = (id: string) => held.has(id);
 
 /**
- * Il video in diretto conviene in casa o con un collegamento diretto vero. Dentro una VPN lenta (Tailscale che passa
- * da un relay) scatta, anche quando per la voce è la via più veloce: lì si guarda dal server.
+ * Il video va in diretto quando il collegamento c'è e regge, anche se la voce preferisce il server per pochi ms.
+ * Dentro una VPN lenta (Tailscale che passa da un relay) scatta: lì si guarda dal server.
  */
 function videoDirect(id: string): boolean {
-  const l = linkInfo(id);
-  return l?.state === 'diretto' && (l.via !== 'vpn' || (l.rtt ?? 999) <= 10);
+  const p = peers.get(id);
+  if (!p || p.pc.connectionState !== 'connected') return false;
+  if (p.info.via === 'lan') return p.info.state === 'diretto';
+  if (p.info.via !== 'diretto') return p.info.state === 'diretto' && (p.info.rtt ?? 999) <= 10;
+  if (p.direct.length < MIN_SAMPLES || Date.now() < p.brokenUntil) return false;
+  return !p.server.length || median(p.direct) <= median(p.server) + 30;
+}
+
+/** aspetta che il video nuovo abbia davvero un fotogramma (massimo 4 s) */
+export async function firstFrame(stats: () => Promise<RTCStatsReport | null | undefined>): Promise<boolean> {
+  for (let i = 0; i < 27; i++) {
+    let n = 0;
+    (await stats().catch(() => null))?.forEach((s) => {
+      if (s.type === 'inbound-rtp' && s.kind === 'video') n = s.framesDecoded ?? 0;
+    });
+    if (n > 0) return true;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return false;
 }
 
 /** lo stream diretto scatta troppo: si passa al server (senza riprovare finché si guarda) */
@@ -484,6 +520,8 @@ export function streamStutters(id: string, detail: string): boolean {
 
 /** persone con cui lo stream diretto è già fallito (per questa visione): niente nuovi tentativi */
 const streamFailed = new Set<string>();
+/** chi trasmette mi ha mandato al server perché guardiamo in più persone: aspetto il suo «sd» */
+const held = new Set<string>();
 /** durante watchStream/unwatchStream non si rientra da maybeUpgradeStream */
 let switching = false;
 
@@ -493,6 +531,7 @@ export function watchStream(id: string): boolean {
   try {
     if (inStream) closeIn(true);
     streamFailed.delete(id);
+    held.delete(id);
     if (!videoDirect(id)) {
       const l = linkInfo(id);
       diag(`guardo ${id} via server: collegamento ${l?.state ?? 'assente'}${l?.via ? ` (${l.via}, ${l.rtt} ms)` : ''}, per ora`);
@@ -509,15 +548,15 @@ export function watchStream(id: string): boolean {
  * prima che il diretto fosse pronto): passo al diretto. Chiamata a ogni cambiamento.
  */
 export function maybeUpgradeStream(id: string) {
-  if (switching || inStream?.id === id || streamFailed.has(id) || !videoDirect(id)) return;
+  if (switching || inStream?.id === id || streamFailed.has(id) || held.has(id) || !videoDirect(id)) return;
   diag(`passo al diretto con ${id} durante la visione`);
-  openIn(id);
+  openIn(id, true);
 }
 
-function openIn(id: string): boolean {
+function openIn(id: string, upgrade = false): boolean {
   if (inStream) closeIn(true);
   const pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
-  const s: InStream = { id, pc, stream: null, pendingIce: [], timer: null, ok: false };
+  const s: InStream = { id, pc, stream: null, pendingIce: [], timer: null, ok: false, upgrade, leaving: false };
   inStream = s;
   pc.onicecandidate = (e) => e.candidate && void send(id, { t: 'si', c: e.candidate.toJSON() });
   pc.ontrack = (e) => {
@@ -529,10 +568,19 @@ function openIn(id: string): boolean {
   pc.onconnectionstatechange = () => {
     if (inStream !== s) return;
     if (pc.connectionState === 'connected') {
-      s.ok = true;
       if (s.timer) clearTimeout(s.timer);
       s.timer = null;
-      host?.changed();
+      const show = () => {
+        if (inStream !== s || s.ok) return;
+        s.ok = true;
+        host?.changed();
+      };
+      if (!upgrade) show();
+      else
+        void firstFrame(() => pc.getStats()).then((ok) => {
+          if (ok) show();
+          else if (inStream === s) fallback(s, 'collegato ma senza fotogrammi');
+        });
     } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
       fallback(s, `stato ${pc.connectionState}`);
     }
@@ -546,12 +594,21 @@ function openIn(id: string): boolean {
   return true;
 }
 
-function fallback(s: InStream, why: string) {
-  if (inStream !== s) return;
-  streamFailed.add(s.id);
+function fallback(s: InStream, why: string, shared = false) {
+  if (inStream !== s || s.leaving) return;
+  (shared ? held : streamFailed).add(s.id);
   diag(`stream da ${s.id} via server: ${why}`);
-  closeIn(true);
+  // il diretto funziona ancora: lo tengo finché non arriva il video dal server
+  if (s.ok && s.pc.connectionState === 'connected') {
+    s.leaving = true;
+    s.timer = setTimeout(() => inStream === s && closeIn(true), 5_000);
+  } else closeIn(true);
   host?.streamFallback(s.id);
+}
+
+/** il video dal server ha il primo fotogramma: il diretto che stavo lasciando si può chiudere */
+export function serverStreamReady(id: string) {
+  if (inStream?.id === id && inStream.leaving) closeIn(true);
 }
 
 /** smetto di guardare in diretto */
@@ -559,6 +616,7 @@ export function unwatchStream() {
   switching = true;
   try {
     streamFailed.clear();
+    held.clear();
     if (inStream) closeIn(true);
   } finally {
     switching = false;
@@ -602,6 +660,7 @@ export async function scaleOutStreams(k: number) {
 
 /** ho smesso di trasmettere: chiudo tutti gli stream diretti */
 export function stopAllOutStreams() {
+  sentToServer.clear();
   for (const id of [...outStreams.keys()]) closeOut(id, true);
 }
 
@@ -614,17 +673,41 @@ const inHouse = (id: string) => peers.get(id)?.info.via === 'lan';
 /** spettatori che costano banda in salita, escluso `except` */
 const farWatchers = (except?: string) => (host?.watchers() ?? []).filter((id) => id !== except && !(inHouse(id) && outStreams.has(id)));
 
-/** chiamata quando cambia chi guarda: da due spettatori fuori casa in su, tutti sul server */
+/** spettatori mandati al server solo perché erano in più d'uno: rimasti soli, tornano in diretto */
+const sentToServer = new Set<string>();
+let releaseTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** chiamata quando cambia chi guarda: da due spettatori fuori casa in su tutti sul server, con uno solo in diretto */
 export function limitOutStreams() {
-  const far = [...outStreams.keys()].filter((id) => !inHouse(id));
-  if (!far.length || farWatchers().length < 2) return;
-  diag(`il mio stream passa tutto dal server: ${farWatchers().length} spettatori fuori casa, basta una copia`);
-  for (const id of far) closeOut(id, true);
+  if (farWatchers().length >= 2) {
+    if (releaseTimer) clearTimeout(releaseTimer);
+    releaseTimer = null;
+    const far = [...outStreams].filter(([id, o]) => !inHouse(id) && !o.closing);
+    if (far.length) diag(`il mio stream passa tutto dal server: ${farWatchers().length} spettatori fuori casa, basta una copia`);
+    for (const [id, o] of far) {
+      o.closing = true;
+      sentToServer.add(id);
+      void send(id, { t: 'su', o: 1, m: 1 });
+      setTimeout(() => outStreams.get(id) === o && closeOut(id), 7_000); // di solito chiude lui, appena ha il video dal server
+    }
+    return;
+  }
+  // un attimo di calma: chi ricarica la pagina o cambia stream non deve far saltare il video degli altri
+  if (sentToServer.size) releaseTimer ??= setTimeout(() => {
+    releaseTimer = null;
+    if (farWatchers().length >= 2) return;
+    const still = host?.watchers() ?? [];
+    for (const id of sentToServer) if (still.includes(id)) void send(id, { t: 'sd' });
+    sentToServer.clear();
+  }, 5_000);
 }
 
 async function startOut(id: string) {
   closeOut(id);
-  if (!inHouse(id) && farWatchers(id).length) return void send(id, { t: 'su', o: 1 }); // c'è già chi guarda: via server
+  if (!inHouse(id) && farWatchers(id).length) {
+    sentToServer.add(id); // c'è già chi guarda: via server
+    return void send(id, { t: 'su', o: 1, m: 1 });
+  }
   const tr = host?.screenTracks();
   // decide chi guarda (la sua voce mi arriva in diretto); qui basta che il collegamento ci sia
   if (!tr?.video || peers.get(id)?.pc.connectionState !== 'connected') {
@@ -632,7 +715,7 @@ async function startOut(id: string) {
     return void send(id, { t: 'su', o: 1 });
   } // non posso: lui guarderà via server
   const pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
-  const o = { pc, pendingIce: [] as RTCIceCandidateInit[] };
+  const o: OutStream = { pc, pendingIce: [] };
   outStreams.set(id, o);
   pc.onicecandidate = (e) => e.candidate && void send(id, { t: 'si', c: e.candidate.toJSON(), o: 1 });
   pc.onconnectionstatechange = () => {
@@ -663,11 +746,15 @@ async function startOut(id: string) {
 async function onStreamSignal(from: string, msg: Signal) {
   try {
     if (msg.t === 'sw') return void (await startOut(from));
+    if (msg.t === 'sd') {
+      held.delete(from);
+      return void host?.changed(); // se il collegamento regge, qui parte il passaggio al diretto
+    }
     if (msg.t !== 'so' && msg.t !== 'sa' && msg.t !== 'si' && msg.t !== 'su') return;
     if (msg.t === 'su') {
       // da chi trasmette: non trasmette più in diretto → via server; dallo spettatore: smette di guardare
       if (msg.o) {
-        if (inStream?.id === from) fallback(inStream, 'chi trasmette ha risposto «non in diretto»');
+        if (inStream?.id === from) fallback(inStream, msg.m ? 'guardiamo in più persone' : 'chi trasmette ha risposto «non in diretto»', !!msg.m);
       } else closeOut(from);
       return;
     }

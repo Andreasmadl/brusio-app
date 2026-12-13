@@ -76,7 +76,12 @@ function wanted(pub: RemoteTrackPublication, p: RemoteParticipant) {
   if (pub.source === Track.Source.Microphone) return !p2p.isDirect(p.identity);
   // lo schermo: solo di chi sto guardando, e solo se non lo ricevo già in diretto
   if (pub.source === Track.Source.ScreenShare || pub.source === Track.Source.ScreenShareAudio)
-    return app().watching === p.identity && !p2p.isStreamDirect(p.identity);
+    // (nei passaggi i due video si sovrappongono un attimo, l'audio no)
+    return (
+      app().watching === p.identity &&
+      !p2p.isStreamDirect(p.identity) &&
+      (pub.source === Track.Source.ScreenShare || !p2p.directStream(p.identity))
+    );
   // webcam: sempre (è leggera), tranne con l'audio disattivato da un moderatore
   if (pub.source === Track.Source.Camera) return true;
   return false;
@@ -372,6 +377,8 @@ export async function join(channelId: string, takeover = false, opts: { silent?:
           audioContainer().appendChild(el);
           unbinds.set(el, bindOutput(el));
         }
+        if (pub.source === Track.Source.ScreenShare)
+          void p2p.firstFrame(() => (track as RemoteVideoTrack).getRTCStatsReport()).then(() => p2p.serverStreamReady(p.identity));
         bumpVideo();
         applyVolume(p);
         snapshot();
