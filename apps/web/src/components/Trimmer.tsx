@@ -37,7 +37,7 @@ function draw(cv: HTMLCanvasElement | null, buf: AudioBuffer, from: number, to: 
   });
 }
 
-export function Trimmer({ buf, value, onChange }: { buf: AudioBuffer; value: Range; onChange: (r: Range) => void }) {
+export function Trimmer({ buf, value, gain, onChange }: { buf: AudioBuffer; value: Range; gain: number; onChange: (r: Range) => void }) {
   const dur = buf.duration;
   const span = Math.min(dur, VIEW);
   const [view, setView] = useState(0); // inizio della parte visibile
@@ -55,6 +55,7 @@ export function Trimmer({ buf, value, onChange }: { buf: AudioBuffer; value: Ran
     setHead(null);
   }, []);
   useEffect(() => stop, [stop]);
+  useEffect(() => player.current?.setGain(gain), [gain]);
 
   useEffect(() => {
     const paint = () => {
@@ -126,7 +127,7 @@ export function Trimmer({ buf, value, onChange }: { buf: AudioBuffer; value: Ran
     if (playing) return stop();
     const piece = await cut(buf, value.start, value.end); // proprio quello che verrà caricato
     player.current?.stop();
-    player.current = playCut(piece, soundVolume() || 0.6, stop);
+    player.current = playCut(piece, soundVolume() || 0.6, gain, stop);
     setPlaying(true);
   }
 

@@ -2,7 +2,7 @@
 // Nessun suono passa come traccia audio: arriva solo "riproduci X" e ognuno lo suona in locale.
 import type { DataMessage, PublicUser, Sound } from '@brusio/shared';
 import { api } from './api';
-import { audio, speakers } from './output';
+import { audio, soundGain, speakers } from './output';
 import { useApp, useSettings } from './store';
 
 const CACHE = 'brusio-suoni-v1';
@@ -45,14 +45,16 @@ export function preload(list: Sound[]) {
   for (const s of list) void load(s.file);
 }
 
-export async function playFile(file: string, volume: number) {
+/** `volume` = quello di chi ascolta, `gain` = quello del suono (uguale per tutti) */
+export async function playFile(file: string, volume: number, gain = 1) {
   if (volume <= 0) return;
   const buf = await load(file);
   if (!buf) return;
   const c = audio();
   const src = new AudioBufferSourceNode(c, { buffer: buf });
   const g = new GainNode(c, { gain: volume });
-  src.connect(g).connect(speakers());
+  g.connect(speakers());
+  src.connect(soundGain(c, g, gain).input);
   src.start();
 }
 
@@ -86,7 +88,7 @@ export function onSoundMessage(m: Extract<DataMessage, { t: 'sound' }>) {
   app.set({ lastSound: { by: m.byName, byId: m.by, name: m.name, soundId: m.soundId, at: Date.now() } });
   if (app.deafened) return;
   if (canMuteOthers() && (!st.soundboardEnabled || st.mutedSoundboardUsers.includes(m.by))) return;
-  void playFile(m.file, soundVolume());
+  void playFile(m.file, soundVolume(), m.volume);
 }
 
 /** suono d'ingresso (kind 'entry') o d'uscita ('exit') di una persona */
@@ -96,5 +98,5 @@ export function playPresenceSound(userId: string, kind: 'entry' | 'exit') {
   if (canMuteOthers() && (!st.entrySoundsEnabled || st.mutedEntryUsers.includes(userId))) return;
   const u = userById(userId);
   const s = soundById(kind === 'entry' ? (u?.entrySoundId ?? null) : (u?.exitSoundId ?? null));
-  if (s) void playFile(s.file, soundVolume());
+  if (s) void playFile(s.file, soundVolume(), s.volume);
 }

@@ -245,7 +245,12 @@ export interface Sound {
   durationMs: number;
   /** nome del file (sha256.ogg) sotto /sounds/ */
   file: string;
+  /** volume di questo suono per tutti (1 = normale, vedi SOUND_VOLUME) */
+  volume: number;
 }
+
+/** quanto si può abbassare o alzare un singolo suono */
+export const SOUND_VOLUME = { min: 0.2, max: 3 };
 
 /** Profilo pubblico di un utente (per i suoni d'ingresso/uscita degli altri) */
 export interface PublicUser {
@@ -303,7 +308,7 @@ export interface AlreadyConnected {
 /** Messaggi sul data channel di LiveKit (li manda SOLO il server) */
 export const DATA_TOPIC = 'brusio';
 export type DataMessage =
-  | { t: 'sound'; soundId: string; file: string; by: string; byName: string; name: string }
+  | { t: 'sound'; soundId: string; file: string; by: string; byName: string; name: string; volume?: number }
   /** a una sola persona: un moderatore ti sposta in un altro canale */
   | { t: 'move'; channelId: string; byName: string }
   /** a una sola persona: un moderatore ti scollega (arriva subito prima della disconnessione) */

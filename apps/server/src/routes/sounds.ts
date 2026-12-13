@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { DataPacket_Kind } from 'livekit-server-sdk';
-import { DATA_TOPIC, LIMITS, type DataMessage, type PublicUser, type Sound } from '@brusio/shared';
+import { DATA_TOPIC, LIMITS, SOUND_VOLUME, type DataMessage, type PublicUser, type Sound } from '@brusio/shared';
 import { config } from '../config.js';
 import { getDb, now } from '../db/index.js';
 import { requireUser } from '../auth.js';
@@ -20,6 +20,7 @@ interface SoundRow {
   owner_name: string;
   duration_ms: number;
   file_hash: string;
+  volume: number;
 }
 
 const toSound = (r: SoundRow): Sound => ({
@@ -30,9 +31,10 @@ const toSound = (r: SoundRow): Sound => ({
   ownerName: r.owner_name,
   durationMs: r.duration_ms,
   file: `${r.file_hash}.ogg`,
+  volume: r.volume,
 });
 
-const SOUND_SELECT = `SELECT s.id, s.name, s.emoji, s.owner_id, u.display_name AS owner_name, s.duration_ms, s.file_hash
+const SOUND_SELECT = `SELECT s.id, s.name, s.emoji, s.owner_id, u.display_name AS owner_name, s.duration_ms, s.file_hash, s.volume
   FROM sounds s JOIN users u ON u.id = s.owner_id WHERE s.deleted_at IS NULL`;
 
 function getSound(id: string): SoundRow | undefined {
@@ -73,6 +75,12 @@ const cleanEmoji = (s: unknown) => {
   return seg.length === 1 && e.length <= 16 ? e : null;
 };
 
+/** volume del singolo suono; se manca o non è un numero resta quello che c'era */
+const cleanVolume = (v: unknown, old = 1) => {
+  const n = v === undefined || v === null || v === '' ? NaN : Number(v);
+  return Number.isFinite(n) ? Math.round(Math.min(SOUND_VOLUME.max, Math.max(SOUND_VOLUME.min, n)) * 100) / 100 : old;
+};
+
 export async function soundRoutes(app: FastifyInstance) {
   fs.mkdirSync(config.soundsDir, { recursive: true });
 
@@ -95,7 +103,7 @@ export async function soundRoutes(app: FastifyInstance) {
   app.addContentTypeParser(/^(audio|video)\/.+|^application\/octet-stream$/, { parseAs: 'buffer', bodyLimit: LIMITS.uploadMaxBytes }, (_r, body, done) =>
     done(null, body),
   );
-  app.post<{ Querystring: { name?: string; emoji?: string } }>(
+  app.post<{ Querystring: { name?: string; emoji?: string; volume?: string } }>(
     '/api/sounds',
     { preHandler: requireUser, bodyLimit: LIMITS.uploadMaxBytes, config: { rateLimit: { max: 20, timeWindow: '10 minutes' } } },
     async (req, reply) => {
@@ -117,8 +125,8 @@ export async function soundRoutes(app: FastifyInstance) {
         if (!fs.existsSync(file)) fs.writeFileSync(file, c.buffer);
         const id = newId(8);
         db.prepare(
-          'INSERT INTO sounds (id, owner_id, name, emoji, file_hash, duration_ms, size_bytes, created_at) VALUES (?,?,?,?,?,?,?,?)',
-        ).run(id, me.id, name, cleanEmoji(req.query.emoji), c.hash, c.durationMs, c.buffer.length, now());
+          'INSERT INTO sounds (id, owner_id, name, emoji, file_hash, duration_ms, size_bytes, created_at, volume) VALUES (?,?,?,?,?,?,?,?,?)',
+        ).run(id, me.id, name, cleanEmoji(req.query.emoji), c.hash, c.durationMs, c.buffer.length, now(), cleanVolume(req.query.volume));
         bus.emit({ type: 'sounds' });
         return toSound(getSound(id)!);
       } catch (e) {
@@ -129,8 +137,8 @@ export async function soundRoutes(app: FastifyInstance) {
     },
   );
 
-  // modifica (nome, emoji): solo chi ha «Gestire i suoni» (admin e moderatori)
-  app.put<{ Params: { id: string }; Body: { name?: string; emoji?: string | null } }>('/api/sounds/:id', { preHandler: requireUser }, async (req, reply) => {
+  // modifica (nome, emoji, volume): solo chi ha «Gestire i suoni» (admin e moderatori)
+  app.put<{ Params: { id: string }; Body: { name?: string; emoji?: string | null; volume?: number } }>('/api/sounds/:id', { preHandler: requireUser }, async (req, reply) => {
     const s = getSound(req.params.id);
     if (!s) return reply.code(404).send({ error: 'non_trovato' });
     if (!basePerms(req.user!.id).deleteAny) return reply.code(403).send({ error: 'non_permesso', message: 'Solo chi gestisce i suoni può modificarli.' });
@@ -141,12 +149,13 @@ export async function soundRoutes(app: FastifyInstance) {
       db.prepare('UPDATE sounds SET name = ? WHERE id = ?').run(name, s.id);
     }
     if (req.body?.emoji !== undefined) db.prepare('UPDATE sounds SET emoji = ? WHERE id = ?').run(cleanEmoji(req.body.emoji), s.id);
+    if (req.body?.volume !== undefined) db.prepare('UPDATE sounds SET volume = ? WHERE id = ?').run(cleanVolume(req.body.volume, s.volume), s.id);
     bus.emit({ type: 'sounds' });
     return toSound(getSound(s.id)!);
   });
 
   // modifica dell'audio (taglio o file nuovo), con nome ed emoji nella stessa richiesta: solo chi ha «Gestire i suoni»
-  app.put<{ Params: { id: string }; Querystring: { name?: string; emoji?: string } }>(
+  app.put<{ Params: { id: string }; Querystring: { name?: string; emoji?: string; volume?: string } }>(
     '/api/sounds/:id/audio',
     {
       // il permesso si controlla prima di ricevere il file
@@ -182,8 +191,8 @@ export async function soundRoutes(app: FastifyInstance) {
         if (!fs.existsSync(file)) fs.writeFileSync(file, c.buffer);
         // il file vecchio resta sul disco, come per l'eliminazione
         const done = db
-          .prepare('UPDATE sounds SET name = ?, emoji = ?, file_hash = ?, duration_ms = ?, size_bytes = ? WHERE id = ? AND deleted_at IS NULL')
-          .run(name, cleanEmoji(req.query.emoji), c.hash, c.durationMs, c.buffer.length, s.id);
+          .prepare('UPDATE sounds SET name = ?, emoji = ?, file_hash = ?, duration_ms = ?, size_bytes = ?, volume = ? WHERE id = ? AND deleted_at IS NULL')
+          .run(name, cleanEmoji(req.query.emoji), c.hash, c.durationMs, c.buffer.length, cleanVolume(req.query.volume, s.volume), s.id);
         if (!done.changes) return reply.code(404).send({ error: 'non_trovato' });
         req.log.info({ sound: s.id, by: req.user!.username, da: s.file_hash, a: c.hash }, 'suono modificato');
         bus.emit({ type: 'sounds' });
@@ -296,7 +305,7 @@ export async function soundRoutes(app: FastifyInstance) {
       if (!channelPerms(me.id, req.params.id).play) return reply.code(403).send({ error: 'non_permesso', message: 'Non puoi usare la soundboard qui.' });
       const wait = checkCooldown(me.id, s.duration_ms);
       if (wait > 0) return reply.code(429).send({ error: 'cooldown', retryAfterMs: wait });
-      const msg: DataMessage = { t: 'sound', soundId: s.id, file: `${s.file_hash}.ogg`, by: me.id, byName: me.displayName, name: s.name };
+      const msg: DataMessage = { t: 'sound', soundId: s.id, file: `${s.file_hash}.ogg`, by: me.id, byName: me.displayName, name: s.name, volume: s.volume };
       await roomService.sendData(room, new TextEncoder().encode(JSON.stringify(msg)), DataPacket_Kind.RELIABLE, { topic: DATA_TOPIC });
       return { ok: true, cooldownMs: cooldownFor(me.id, s.duration_ms) };
     },

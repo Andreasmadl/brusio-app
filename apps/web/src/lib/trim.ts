@@ -1,6 +1,6 @@
 // Taglio dei suoni nel browser: si apre il file (anche una canzone intera), si sceglie un pezzo e al server
 // arriva SOLO quel pezzo, in WAV mono 48 kHz (10 s = 960 KB, dentro il limite di 1 MB).
-import { audio, speakers } from './output';
+import { audio, soundGain, speakers } from './output';
 
 export const SOURCE_MAX_BYTES = 30_000_000;
 const SOURCE_MAX_S = 10 * 60;
@@ -88,11 +88,13 @@ export function toWav(buf: AudioBuffer): File {
 }
 
 /** suona un pezzo già tagliato sull'uscita scelta; restituisce come fermarlo e l'inizio (tempo del contesto) */
-export function playCut(buf: AudioBuffer, volume: number, onEnd: () => void) {
+export function playCut(buf: AudioBuffer, volume: number, gain: number, onEnd: () => void) {
   const c = audio();
   const src = new AudioBufferSourceNode(c, { buffer: buf });
   const g = new GainNode(c, { gain: volume });
-  src.connect(g).connect(speakers());
+  g.connect(speakers());
+  const own = soundGain(c, g, gain);
+  src.connect(own.input);
   src.onended = onEnd;
   src.start();
   const t0 = c.currentTime;
@@ -102,5 +104,7 @@ export function playCut(buf: AudioBuffer, volume: number, onEnd: () => void) {
       src.stop();
     },
     elapsed: () => c.currentTime - t0,
+    /** volume del suono, anche mentre suona */
+    setGain: own.set,
   };
 }

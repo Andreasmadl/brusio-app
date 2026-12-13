@@ -132,7 +132,7 @@ export const api = {
   sounds: () => call<Sound[]>('GET', '/api/sounds'),
   users: () => call<PublicUser[]>('GET', '/api/users'),
   deleteSound: (id: string) => call<{ ok: true }>('DELETE', `/api/sounds/${encodeURIComponent(id)}`),
-  updateSound: (id: string, p: { name?: string; emoji?: string | null }) => call<Sound>('PUT', `/api/sounds/${encodeURIComponent(id)}`, p),
+  updateSound: (id: string, p: { name?: string; emoji?: string | null; volume?: number }) => call<Sound>('PUT', `/api/sounds/${encodeURIComponent(id)}`, p),
   setMySounds: (p: { entrySoundId?: string | null; exitSoundId?: string | null }) => call<{ ok: true }>('PUT', '/api/me/sounds', p),
   play: (channelId: string, soundId: string) =>
     call<{ ok: true; cooldownMs: number }>('POST', `/api/channels/${encodeURIComponent(channelId)}/play`, { soundId }),
@@ -151,8 +151,8 @@ export const api = {
   },
   deleteAvatar: () => call<{ ok: true }>('DELETE', '/api/me/avatar'),
   /** carica un suono nuovo; con `id` sostituisce l'audio (e nome/emoji) di uno esistente */
-  async uploadSound(file: File, name: string, emoji: string, id?: string): Promise<Sound> {
-    const q = new URLSearchParams({ name, emoji });
+  async uploadSound(file: File, name: string, emoji: string, volume: number, id?: string): Promise<Sound> {
+    const q = new URLSearchParams({ name, emoji, volume: String(volume) });
     const res = await fetch(id ? `/api/sounds/${encodeURIComponent(id)}/audio?${q}` : `/api/sounds?${q}`, {
       method: id ? 'PUT' : 'POST',
       credentials: 'same-origin',

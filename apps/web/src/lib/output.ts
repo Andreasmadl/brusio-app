@@ -52,6 +52,25 @@ export function speakers(): AudioNode {
   return bus;
 }
 
+/**
+ * Volume del singolo suono. Sopra il 100% passa da un limitatore: i suoni sono già livellati vicino al massimo e
+ * alzandoli e basta gracchierebbero. Il volume di chi ascolta va messo DOPO, così resta sempre l'ultima parola sua.
+ */
+export function soundGain(c: AudioContext, out: AudioNode, gain: number): { input: AudioNode; set: (gain: number) => void } {
+  const g = new GainNode(c);
+  const lim = new DynamicsCompressorNode(c, { threshold: -3, knee: 0, ratio: 20, attack: 0.001, release: 0.1 });
+  // il nodo aggiunge da sé 1,7 dB di recupero (con questi valori): li tolgo, a volume basso non deve cambiare nulla
+  const undo = new GainNode(c, { gain: 0.82 });
+  lim.connect(undo).connect(out);
+  const set = (v: number) => {
+    g.gain.value = v;
+    g.disconnect();
+    g.connect(v > 1 ? lim : out);
+  };
+  set(gain);
+  return { input: g, set };
+}
+
 /** un elemento audio/video che deve seguire l'uscita scelta; restituisce la funzione per slegarlo */
 export function bindOutput(el: HTMLMediaElement): () => void {
   elements.add(el);

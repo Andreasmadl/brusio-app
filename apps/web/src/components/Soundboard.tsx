@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Pencil, Play, Plus, Search, Trash2, Volume1, X } from 'lucide-react';
-import { LIMITS, type Sound } from '@brusio/shared';
+import { LIMITS, SOUND_VOLUME, type Sound } from '@brusio/shared';
 import { api, ApiError } from '../lib/api';
 import { MIN_SOUND_VOLUME, playFile, soundVolume } from '../lib/sounds';
 import { EmojiPicker } from './EmojiPicker';
@@ -115,7 +115,7 @@ function SoundboardBody() {
               <span className="sb-name">{s.name}</span>
             </button>
             <div className="sb-tools">
-              <button className="sb-tool" title="Ascolta solo tu" onClick={() => void playFile(s.file, soundVolume())}>
+              <button className="sb-tool" title="Ascolta solo tu" onClick={() => void playFile(s.file, soundVolume(), s.volume)}>
                 <Play size={12} />
               </button>
               <button className={`sb-tool fav ${fav ? 'on' : ''}`} title={fav ? 'Togli dai preferiti' : 'Aggiungi ai preferiti'} onClick={() => toggleFav(s.id)}>
@@ -222,7 +222,7 @@ export function SoundsAdmin() {
                 {s.ownerName} · {(s.durationMs / 1000).toFixed(1)} s
               </span>
             </span>
-            <button className="icon" title="Ascolta" onClick={() => void playFile(s.file, soundVolume())}>
+            <button className="icon" title="Ascolta" onClick={() => void playFile(s.file, soundVolume(), s.volume)}>
               <Play size={16} />
             </button>
             {me.perms.deleteAny && (
@@ -258,6 +258,7 @@ function SoundDialog({ sound, onClose }: { sound?: Sound; onClose: () => void })
   const [file, setFile] = useState<File | null>(null);
   const [name, setName] = useState(sound?.name ?? '');
   const [emoji, setEmoji] = useState(sound?.emoji ?? '');
+  const [volume, setVolume] = useState(sound?.volume ?? 1);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<Sound | null>(null);
@@ -321,11 +322,11 @@ function SoundDialog({ sound, onClose }: { sound?: Sound; onClose: () => void })
     setErr(null);
     try {
       if (sound && !audioChanged) {
-        await api.updateSound(sound.id, { name: name.trim(), emoji: emoji || null });
+        await api.updateSound(sound.id, { name: name.trim(), emoji: emoji || null, volume });
         return onClose();
       }
       const piece = buf ? toWav(await cut(buf, range.start, range.end)) : file!;
-      const saved = await api.uploadSound(piece, name.trim(), emoji.trim(), sound?.id);
+      const saved = await api.uploadSound(piece, name.trim(), emoji.trim(), volume, sound?.id);
       if (sound) onClose();
       else setDone(saved);
     } catch (e) {
@@ -367,10 +368,23 @@ function SoundDialog({ sound, onClose }: { sound?: Sound; onClose: () => void })
               {(file || sound) && (
                 <>
                   {buf ? (
-                    <Trimmer buf={buf} value={range} onChange={setRange} />
+                    <Trimmer buf={buf} value={range} gain={volume} onChange={setRange} />
                   ) : file && (
                     <p className="dim small">Questo formato non si può tagliare qui: verrà caricato intero, se dura al massimo {LIMITS.boardMaxMs / 1000} secondi.</p>
                   )}
+                  <label className="field">
+                    <span>Volume per tutti: {Math.round(volume * 100)}%</span>
+                    <input
+                      type="range"
+                      min={SOUND_VOLUME.min}
+                      max={SOUND_VOLUME.max}
+                      step={0.05}
+                      value={volume}
+                      title="Doppio clic: torna al 100%"
+                      onChange={(e) => setVolume(Number(e.target.value))}
+                      onDoubleClick={() => setVolume(1)}
+                    />
+                  </label>
                   <label className="field">
                     <span>Nome</span>
                     <input value={name} onChange={(e) => setName(e.target.value)} maxLength={32} />
@@ -388,7 +402,7 @@ function SoundDialog({ sound, onClose }: { sound?: Sound; onClose: () => void })
                 {done.emoji ?? '🔊'} <strong>{done.name}</strong> caricato ({(done.durationMs / 1000).toFixed(1)} s).
               </p>
               <div className="row">
-                <button onClick={() => void playFile(done.file, soundVolume())}>Ascolta</button>
+                <button onClick={() => void playFile(done.file, soundVolume(), done.volume)}>Ascolta</button>
                 {done.durationMs <= LIMITS.entryMaxMs + 60 && (
                   <>
                     <button onClick={() => void useAs('entrySoundId')}>Usalo quando entro</button>

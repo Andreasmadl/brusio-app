@@ -413,7 +413,7 @@ function SoundSettings() {
             </option>
           ))}
         </select>
-        <button disabled={!cur} onClick={() => cur && void playFile(cur.file, s.soundboardVolume)}>
+        <button disabled={!cur} onClick={() => cur && void playFile(cur.file, s.soundboardVolume, cur.volume)}>
           Ascolta
         </button>
       </div>
