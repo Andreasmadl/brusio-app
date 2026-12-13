@@ -1,6 +1,7 @@
 // Chi è collegato a Brusio (ha la pagina aperta: flusso SSE) e con che stato, come i pallini di Discord.
 // Stato scelto (online / inattivo / non disturbare / invisibile) dal DB; «inattivo» anche in automatico
 // quando il client segnala che la persona non tocca niente da un po'. Invisibile = offline per gli altri.
+import { groupInfo, presence } from './livekit/index.js';
 import type { ShownStatus, UserStatus } from '@brusio/shared';
 import { getDb } from './db/index.js';
 import { bus } from './bus.js';
@@ -15,10 +16,14 @@ export function onlineMap(): Record<string, Exclude<ShownStatus, 'offline'>> {
   const rows = getDb()
     .prepare(`SELECT id, status FROM users WHERE id IN (${ids.map(() => '?').join(',')})`)
     .all(...ids) as { id: string; status: UserStatus }[];
+  // in voce non si è mai «inattivi» in automatico: chi gioca non tocca la pagina per ore, e un secondo dispositivo
+  // fermo (il Mac che mostra lo stream) farebbe risultare inattivo chi sta parlando dall'altro. Nel canale AFK sì.
+  const afk = groupInfo().afkChannelId;
+  const inVoice = new Set(Object.entries(presence.snapshot).flatMap(([ch, l]) => (ch === afk ? [] : l.map((m) => m.userId))));
   const out: Record<string, Exclude<ShownStatus, 'offline'>> = {};
   for (const r of rows) {
     if (r.status === 'invisible') continue;
-    out[r.id] = r.status === 'dnd' ? 'dnd' : r.status === 'idle' || autoIdle.has(r.id) ? 'idle' : 'online';
+    out[r.id] = r.status === 'dnd' ? 'dnd' : r.status === 'idle' || (autoIdle.has(r.id) && !inVoice.has(r.id)) ? 'idle' : 'online';
   }
   return out;
 }
@@ -51,3 +56,6 @@ export function setAutoIdle(userId: string, idle: boolean) {
   else autoIdle.delete(userId);
   announceOnline();
 }
+
+// entrare o uscire dalla voce cambia lo stato
+presence.subscribe(() => announceOnline());
